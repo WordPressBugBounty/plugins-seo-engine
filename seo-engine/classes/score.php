@@ -160,13 +160,13 @@ class Meow_MWSEO_Score {
 	}
 
 	/**
-	 * The title as it appears in search results: the SEO title override when set,
-	 * otherwise the post title with the site name appended. Must stay in sync with
-	 * Meow_MWSEO_Core::build_title(), which is what actually renders on the frontend —
-	 * including the meta key it reads, so the score matches the rendered title.
+	 * The title as it appears in search results: the published SEO title (another SEO
+	 * plugin's when it renders the tags, else ours), otherwise the post title with the
+	 * site name appended. Must stay in sync with Meow_MWSEO_Core::build_title(), which
+	 * renders ours on the frontend, so the score matches the rendered title.
 	 */
 	private function full_page_title( $post ) {
-		$seo_title = get_post_meta( $post->ID, $this->core->meta_key_seo_title, true );
+		$seo_title = $this->core->get_analyzed_seo_title( $post );
 
 		if ( !empty( $seo_title ) ) {
 			return $seo_title;
@@ -179,13 +179,13 @@ class Meow_MWSEO_Score {
 	 * Analyze post content and extract signals
 	 */
 	private function analyze_post( $post ) {
-		$excerpt = get_post_meta( $post->ID, $this->core->meta_key_seo_excerpt, true ) ?: $post->post_excerpt;
+		$excerpt = $this->core->get_analyzed_seo_excerpt( $post );
 
 		$analysis = [
 			'title' => $post->post_title,
 			'slug' => $post->post_name,
 			'excerpt' => $excerpt,
-			'content' => apply_filters( 'mwseo_post_content', wp_strip_all_tags( $post->post_content ), $post, true ),
+			'content' => apply_filters( 'mwseo_post_content', $this->core->html_to_text( $post->post_content ), $post, true ),
 			'content_html' => apply_filters( 'mwseo_post_content', $post->post_content, $post, false ),
 			'word_count' => 0,
 			'title_length' => mb_strlen( $this->full_page_title( $post ) ),
@@ -1867,11 +1867,10 @@ class Meow_MWSEO_Score {
 				// show "before → after" inline (title and meta-description fixes).
 				$current = '';
 				if ( in_array( $test, ['title_length', 'title_exists', 'title_unique_sitewide'], true ) ) {
-					$seo_title = get_post_meta( $pid, $this->core->meta_key_seo_title, true );
-					$current = ( $seo_title !== '' && $seo_title !== false ) ? $seo_title : ( $p ? $p->post_title : '' );
+					$seo_title = $p ? $this->core->get_analyzed_seo_title( $p ) : '';
+					$current = $seo_title !== '' ? $seo_title : ( $p ? $p->post_title : '' );
 				} else if ( in_array( $test, ['excerpt_exists', 'excerpt_length'], true ) ) {
-					$seo_ex = get_post_meta( $pid, $this->core->meta_key_seo_excerpt, true );
-					$current = ( $seo_ex !== '' && $seo_ex !== false ) ? $seo_ex : ( $p ? $p->post_excerpt : '' );
+					$current = $p ? $this->core->get_analyzed_seo_excerpt( $p ) : '';
 				}
 
 				$posts[] = [

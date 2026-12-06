@@ -173,7 +173,7 @@ class Meow_MWSEO_MCP {
     // SEO Title Operations
     $tools[] = [
       'name' => 'mwseo_get_seo_title',
-      'description' => 'Get the SEO meta title for a post. This is the title that appears in search engine results (SERPs) and browser tabs, not the WordPress post title. Returns the custom SEO title if set, otherwise returns the default generated title. Use this to see what title search engines will display.',
+      'description' => 'Get a post\'s SEO title, the one search engines show: the custom one when set, otherwise the generated default.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -190,7 +190,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_set_seo_title',
-      'description' => 'Set a custom SEO meta title for a post. This overrides the WordPress post title for search engines. Optimal length is 50-60 characters to avoid truncation in search results. The title should be compelling and include target keywords near the beginning.',
+      'description' => 'Set a post\'s custom SEO title for search engines. Aim for 50 to 60 characters.',
       'category' => 'SEO Engine',
       'accessLevel' => 'write',
       'inputSchema' => [
@@ -212,7 +212,7 @@ class Meow_MWSEO_MCP {
     // SEO Excerpt Operations
     $tools[] = [
       'name' => 'mwseo_get_seo_excerpt',
-      'description' => 'Get the SEO meta description for a post. This is the description snippet that appears under the title in search engine results. Returns the custom meta description if set, otherwise returns the default excerpt. This is crucial for click-through rates from search results.',
+      'description' => 'Get a post\'s meta description: the custom one when set, otherwise the default excerpt.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -229,7 +229,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_set_seo_excerpt',
-      'description' => 'Set the SEO meta description for a post. This text appears in search results under the title and should be 80-160 characters. Write it like an elevator pitch - compelling, clear, and including target keywords naturally. This directly impacts click-through rate from search results.',
+      'description' => 'Set a post\'s meta description, shown under the title in search results. Aim for 80 to 160 characters.',
       'category' => 'SEO Engine',
       'accessLevel' => 'write',
       'inputSchema' => [
@@ -251,7 +251,7 @@ class Meow_MWSEO_MCP {
     // SEO Score Operations
     $tools[] = [
       'name' => 'mwseo_get_seo_score',
-      'description' => 'Get the complete SEO analysis for a post including score (0-100), status, detailed test results, and all issues found. Returns the full analysis object with scores for individual tests like title_exists, excerpt_length, readability_score, etc. Each test returns a score or "NA" if not applicable. Use this to understand exactly what SEO issues a post has.',
+      'description' => 'Get the stored SEO analysis of a post: score (0-100), status, the result of each test (a score, or "NA") and the issues found.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -268,7 +268,7 @@ class Meow_MWSEO_MCP {
     
     $tools[] = [
       'name' => 'mwseo_do_seo_scan',
-      'description' => 'Run a fresh comprehensive SEO analysis on a post. This re-calculates the SEO score by analyzing content quality, meta tags, readability, image alt text, internal/external links, and more. Use this after making changes to a post to see updated scores. Returns the complete analysis with individual test scores and overall rating.',
+      'description' => 'Run a full SEO analysis of one post again (content, meta tags, readability, images, links) and return it. Use after changing the post.',
       'category' => 'SEO Engine',
       'accessLevel' => 'write',
       'inputSchema' => [
@@ -285,7 +285,7 @@ class Meow_MWSEO_MCP {
     
     $tools[] = [
       'name' => 'mwseo_get_scored_posts',
-      'description' => 'Get a list of all posts that have been analyzed with their SEO scores. Useful for identifying posts that need SEO improvements. Supports filtering by post type and status to narrow down results.',
+      'description' => 'List analyzed posts with their SEO scores. Filters: post type and status.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -311,7 +311,7 @@ class Meow_MWSEO_MCP {
     // Insights
     $tools[] = [
       'name' => 'mwseo_get_insights',
-      'description' => 'Get Google PageSpeed Insights data for a specific post URL. Returns performance metrics, Core Web Vitals (LCP, FID, CLS), accessibility score, best practices compliance, and SEO technical audit. This analyzes actual page load performance from Google\'s perspective. Note: This makes a live API call to Google and may take a few seconds.',
+      'description' => 'Get Google PageSpeed Insights for a post: performance, Core Web Vitals, accessibility, best practices and technical SEO. Calls Google live and takes a few seconds.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -329,7 +329,7 @@ class Meow_MWSEO_MCP {
     // Robots.txt Operations
     $tools[] = [
       'name' => 'mwseo_get_robots_txt',
-      'description' => 'Get the current robots.txt file content from the website root. This file tells search engine crawlers which pages they can and cannot access. Returns the actual file content if it exists, otherwise returns the WordPress default robots.txt rules.',
+      'description' => 'Get the site\'s robots.txt: the file when it exists, otherwise WordPress\'s default rules.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -339,7 +339,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_set_robots_txt',
-      'description' => 'Update the robots.txt file in the website root. Use this to control which search engine crawlers can access which parts of your site. IMPORTANT: Be very careful - incorrect rules can accidentally block search engines from indexing your entire site. Always include "User-agent: *" and "Sitemap:" directives.',
+      'description' => 'Replace the site\'s robots.txt. A wrong rule can block search engines from the whole site: keep "User-agent: *" and the "Sitemap:" line.',
       'category' => 'SEO Engine',
       'accessLevel' => 'write',
       'inputSchema' => [
@@ -357,7 +357,7 @@ class Meow_MWSEO_MCP {
     // Analytics Operations (Source-Agnostic)
     $tools[] = [
       'name' => 'mwseo_get_analytics_data',
-      'description' => 'Get analytics data from the currently configured source (Google Analytics, Plausible Analytics, Matomo Analytics, or Private Analytics). Specify metric="summary" for traffic overview (visitors, pageviews, sessions, bounce rate) or metric="top_posts" for most visited content. Supports date range filtering and country filtering. Defaults to current month if dates omitted. Examples: (1) Get current month summary: metric="summary". (2) Get January top posts: metric="top_posts", start_date="2024-01-01", end_date="2024-01-31". (3) Get US traffic only: metric="top_posts", country="US". Respects the Display Source setting in the dashboard.',
+      'description' => 'Get traffic from the analytics source set in SEO Engine (Google Analytics, Plausible, Matomo or Private Analytics). metric "summary" returns visitors, pageviews, sessions and bounce rate; metric "top_posts" returns the most visited content. Optional start_date, end_date (default: this month) and country.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -392,7 +392,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_get_post_analytics',
-      'description' => 'Get analytics data for a specific post or page. Returns visits, unique visitors, pageviews, and other metrics for the given post. Useful for answering questions like "how many visits does this page get?" or "what is the traffic for this article?". Supports date range filtering. Defaults to current month if dates omitted. Respects the Display Source setting in the dashboard.',
+      'description' => 'Get the traffic of one post or page (visits, unique visitors, pageviews) from the configured analytics source. Optional date range, default this month.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -417,7 +417,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_get_analytics_top_countries',
-      'description' => 'Get a ranked list of countries where your website visitors come from, sorted by traffic volume. Returns country codes and visitor counts aggregated from top posts data. Helps identify your main audience locations for targeted content strategy and localization decisions. Note: Country data requires Google Analytics or Plausible Analytics; will return an error if using Private Analytics.',
+      'description' => 'List the countries visitors come from, by traffic. Needs Google Analytics or Plausible; Private Analytics returns an error.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -428,7 +428,7 @@ class Meow_MWSEO_MCP {
     // Utility Tools
     $tools[] = [
       'name' => 'mwseo_get_post_by_slug',
-      'description' => 'Look up a post by its URL slug to get the WordPress post ID. The slug is the URL-friendly part of the post URL (e.g., "my-awesome-post" from example.com/my-awesome-post). Returns post ID, title, and type. Use this when you know the URL but need the post ID for other operations.',
+      'description' => 'Find a post by its URL slug and return its ID, title and type.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -450,7 +450,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_bulk_seo_scan',
-      'description' => 'Refresh SEO scores for multiple posts at once using QUICK scans (fast baseline checks; existing AI results are preserved). This is the right tool after content fixes, when issue counts have gone stale. Each call processes at most 20 posts; extra IDs come back in "skipped" so you can chunk follow-up calls. For a full AI re-analysis of a single post, use mwseo_do_seo_scan instead.',
+      'description' => 'Refresh the SEO scores of several posts with quick scans (existing AI results are kept). At most 20 posts per call; extra IDs come back in "skipped". For a full AI analysis of one post, use mwseo_do_seo_scan.',
       'category' => 'SEO Engine',
       'accessLevel' => 'write',
       'inputSchema' => [
@@ -471,7 +471,7 @@ class Meow_MWSEO_MCP {
     // Advanced SEO Tools
     $tools[] = [
       'name' => 'mwseo_get_posts_by_score_range',
-      'description' => 'Find all posts with SEO scores within a specific range. Useful for targeted optimization - find posts scoring 40-69 that need improvement, or 70+ that are doing well. Scores: 0-39=Poor, 40-69=Needs Work, 70+=Good. Returns post IDs, titles, and current scores.',
+      'description' => 'Find posts whose SEO score is within a range (0-39 poor, 40-69 needs work, 70+ good). Returns IDs, titles and scores.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -496,7 +496,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_get_posts_missing_seo',
-      'description' => 'Find posts without CUSTOM SEO titles or descriptions. Note: Posts without custom SEO use auto-generated values from the WordPress title/excerpt, which are often perfectly adequate. For posts where the effective SEO actually has problems (too short, too long), use mwseo_get_posts_needing_seo instead.',
+      'description' => 'Find posts with no custom SEO title or description. Their generated values are often fine: for posts with a real problem, use mwseo_get_posts_needing_seo.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -518,7 +518,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_get_posts_needing_seo',
-      'description' => 'Find posts where the EFFECTIVE SEO (custom or auto-generated) has actual problems. Uses display width (CJK characters count as 2) to approximate Google SERP pixel limits. Flags titles outside 30-75 width and descriptions outside 80-160 width. More actionable than mwseo_get_posts_missing_seo because it finds posts that genuinely need attention, not just posts without custom SEO.',
+      'description' => 'Find posts whose effective SEO title or description (custom or generated) is too short or too long: titles outside 30-75 and descriptions outside 80-160 of display width (CJK characters count as 2).',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -545,7 +545,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_search_posts',
-      'description' => 'Search posts by title or content keywords. Use this to find specific posts when you don\'t know the post ID. Returns matching posts with their IDs, titles, permalinks, and SEO scores if available. Useful for finding posts about specific topics for optimization.',
+      'description' => 'Search posts by title or content. Returns IDs, titles, permalinks and SEO scores.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -572,7 +572,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_get_recent_posts',
-      'description' => 'Get recently published posts from the last N days. Perfect for auditing new content to ensure it starts with good SEO. Returns posts with their SEO scores and whether they have SEO titles/descriptions set. Use this to catch SEO issues early on new content.',
+      'description' => 'List posts published in the last N days, with their SEO score and whether an SEO title and description are set.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -594,7 +594,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_generate_sitemap_preview',
-      'description' => 'Preview what URLs would be included in the XML sitemap without generating the actual file. Shows post URLs, last modified dates, and post types. Useful for understanding what content search engines will discover through the sitemap.',
+      'description' => 'Preview the URLs the XML sitemap would contain, with last modified dates and post types. Nothing is written.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -616,7 +616,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_check_duplicate_titles',
-      'description' => 'Find published content (posts, pages and every public post type) whose titles collide. It compares the title actually used: the custom SEO title, or the post title when none is set. Titles are compared after normalization (case, spacing, punctuation and accents are ignored). Returns groups with match "exact" (identical titles) or "similar" (identical only after normalization); each post shows its title, post type, and source (seo_title or post_title). Duplicate titles confuse search engines about which page to rank; fix them by making each title unique and descriptive.',
+      'description' => 'Find published content of every public post type whose titles collide. Compares the title actually used (custom SEO title, else post title), ignoring case, spacing, punctuation and accents. Returns groups marked "exact" or "similar", each post with its title, type and source.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -626,7 +626,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_get_seo_statistics',
-      'description' => 'Get comprehensive SEO statistics for the entire website. Returns total posts, average SEO score, score distribution (A/B/C/D/F grades), custom SEO rates, AND counts of posts with actual SEO issues (title/description too short or too long). The "posts_needing_attention" count shows posts that genuinely need work, while "custom_title_rate" just shows customization rate (low rate is fine if auto-generated titles are good).',
+      'description' => 'Get site-wide SEO statistics: total posts, average score, score distribution, how many posts have custom SEO, and "posts_needing_attention" (title or description too short or too long). A low custom rate is fine when the generated titles are good.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -637,7 +637,7 @@ class Meow_MWSEO_MCP {
     // AI Keywords
     $tools[] = [
       'name' => 'mwseo_get_ai_keywords',
-      'description' => 'Get the AI-extracted keywords for a post. These keywords help SEO Engine optimize the content analysis and scoring. They are NOT WordPress tags or categories, but semantic keywords that guide the SEO optimization process.',
+      'description' => 'Get the target topics (AI keywords) of a post. They are internal to SEO Engine, not WordPress tags or categories.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -654,7 +654,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_set_ai_keywords',
-      'description' => 'Set target topics (AI keywords) for a post. They are added to the AI prompts that generate the SEO title, description, slug and internal link suggestions; they are not output on the site and do not affect the SEO score. They are internal to SEO Engine and not WordPress tags.',
+      'description' => 'Set the target topics (AI keywords) of a post. They guide the AI when it writes the SEO title, description, slug and internal link suggestions; they are not shown on the site and do not change the SEO score.',
       'category' => 'SEO Engine',
       'accessLevel' => 'write',
       'inputSchema' => [
@@ -679,7 +679,7 @@ class Meow_MWSEO_MCP {
     // Bot Analytics - Advanced Tools
     $tools[] = [
       'name' => 'mwseo_query_bot_traffic',
-      'description' => 'Flexible query tool for AI bot traffic with timeline analysis and rollups. Returns both aggregate statistics and time-series data to answer questions like "Show me ClaudeBot activity on my pricing page this month, grouped by day" or "What\'s the overall bot traffic trend?". This single tool covers most bot traffic analysis needs including trends, top pages, and specific post tracking.',
+      'description' => 'Query AI bot traffic: totals and a timeline, by bot, post and period (for example ClaudeBot on one page this month, grouped by day).',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -723,7 +723,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_rank_posts_for_bots',
-      'description' => 'Rank posts by bot visit frequency to find most or least visited content. Perfect for discovering which content attracts AI crawlers (most visited) or which published posts are being ignored (least visited). Supports filtering by bot type, post type, and minimum visit thresholds.',
+      'description' => 'Rank posts by AI bot visits, most or least visited. Filters: bot, post type, minimum visits.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -764,7 +764,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_bot_profile',
-      'description' => 'Comprehensive deep-dive analysis for a specific AI bot. Returns headline statistics, top visited posts, daily visit cadence, and anomaly detection (spikes vs prior period). Use this to understand a bot\'s behavior patterns, crawl frequency, content preferences, and detect unusual activity.',
+      'description' => 'Profile one AI bot: headline numbers, its most visited posts, visits per day and spikes compared with the previous period.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -789,7 +789,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_compare_bot_periods',
-      'description' => 'Compare bot traffic between two time periods to identify trends, growth, or decline. Returns percent changes, trend indicators (increasing/decreasing/stable), and highlights posts with the biggest traffic shifts. Useful for measuring impact of content changes, SEO improvements, or seasonal patterns in bot activity.',
+      'description' => 'Compare AI bot traffic between two periods: percent changes, trend, and the posts that moved the most.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -825,7 +825,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_bot_mix',
-      'description' => 'Analyze the distribution of bot traffic across different AI crawlers with percentage breakdowns. Also detects new bots that appeared during the period (weren\'t present in prior 30 days). Useful for understanding your bot audience composition, identifying dominant crawlers, and spotting emerging AI platforms indexing your content.',
+      'description' => 'Show how AI bot traffic is split between crawlers, in percentages, and which bots are new (absent in the previous 30 days).',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -850,7 +850,7 @@ class Meow_MWSEO_MCP {
     // Magic Fix / Issues
     $tools[] = [
       'name' => 'mwseo_get_issues',
-      'description' => 'Get SEO issues. With post_id: detailed per-post breakdown (which tests failed, scores, severity). Without post_id: site-wide aggregate showing the most common failing tests across all scanned posts (which problems to fix first).',
+      'description' => 'Get SEO issues. With post_id: the failed tests of that post, with scores and severity. Without: the most common failing tests across the site.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -871,7 +871,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_suggest_seo_title',
-      'description' => 'Generate AI-written SEO title candidates for a post, typically used after mwseo_gsc_quick_wins surfaces a CTR opportunity. Returns 3 candidate titles (configurable). The agent picks one and applies it via mwseo_set_seo_title. Optionally pass target_query to steer the candidates toward a specific search query the page already ranks for. Requires AI Engine.',
+      'description' => 'Write SEO title candidates for a post with AI (3 by default). Optional target_query steers them toward a search the page already ranks for. Apply one with mwseo_set_seo_title. Requires AI Engine.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -897,7 +897,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_suggest_seo_excerpt',
-      'description' => 'Generate AI-written meta description candidates for a post. The single biggest fixable issue bucket on most sites is missing or mis-sized meta descriptions; this pairs with mwseo_set_seo_excerpt to fix them in bulk (suggest, pick, set, then re-scan in batches). Returns 3 candidates (configurable). Optionally pass target_query to steer toward a query the page ranks for. Requires AI Engine.',
+      'description' => 'Write meta description candidates for a post with AI (3 by default). Optional target_query steers them toward a search the page already ranks for. Apply one with mwseo_set_seo_excerpt. Requires AI Engine.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -923,7 +923,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_get_orphan_pages',
-      'description' => 'Find published posts that have zero inbound internal links (no other post on the site links to them). Substantive orphans are the highest-value target for adding internal links. Filters keep the list actionable on large sites; defaults focus on substantive posts (>=300 words). Up to 2000 candidates scanned per call.',
+      'description' => 'Find published posts that no other post links to. By default only posts of 300 words or more; up to 2000 candidates are scanned per call.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -958,7 +958,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_suggest_internal_links',
-      'description' => 'Get AI-ranked internal-link candidate posts (no placement suggestions). FAST: extracts keywords, gathers candidates, AI-ranks the top matches, returns each with a context excerpt so you can judge relevance, usually 5 to 15 seconds total. To generate concrete placement options (search/replace snippets) for one of these candidates, call mwseo_generate_internal_link_placements afterwards with the source + chosen target. Accepts an existing post_id OR a draft_content payload. Requires Pro and AI Engine.',
+      'description' => 'Suggest posts worth linking to from a post (post_id) or a draft (draft_content): AI-ranked candidates, each with an excerpt. Takes 5 to 15 seconds. For where to place a link, call mwseo_generate_internal_link_placements with the chosen target. Requires Pro and AI Engine.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -989,7 +989,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_generate_internal_link_placements',
-      'description' => 'Given a source post (or draft) and ONE target post, generate AI placement suggestions: each suggestion is a {search, replace, reason} triple ready to apply, using up to 4 strategies (link existing text → add in parenthesis → add new sentence → add at end). Usually 5-10 seconds. Call this after mwseo_suggest_internal_links to drill into the most promising candidate. Requires Pro and AI Engine.',
+      'description' => 'For a source post or draft and ONE target post, propose where to place the link: {search, replace, reason} suggestions ready to apply. Takes 5 to 10 seconds. Call after mwseo_suggest_internal_links. Requires Pro and AI Engine.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -1021,7 +1021,7 @@ class Meow_MWSEO_MCP {
     // Google Search Console (Pro)
     $tools[] = [
       'name' => 'mwseo_gsc_status',
-      'description' => 'Check Google Search Console connection status. Returns whether GSC is connected, the selected property, the list of available properties (verified sites the connected Google account owns), and the OAuth URL if not connected. ALWAYS call this first before other gsc_* tools. Requires Pro.',
+      'description' => 'Check the Google Search Console connection: connected or not, the selected property, the available properties, and the sign-in URL when not connected. Call it before any other mwseo_gsc_ tool. Requires Pro.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [ 'type' => 'object' ]
@@ -1029,7 +1029,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_gsc_quick_wins',
-      'description' => 'THE high-leverage SEO tool: returns categorized, actionable opportunities with concrete payoff estimates and one-button-away next steps. Four categories: 🎯 Close to first page (posts ranking #5 to #15 with strong impressions: small lift, big traffic gain), 💡 Title & meta opportunities (high impressions but low CTR: the title or description isn\'t compelling clicks), 🤖 AI Overview suspects (top-5 queries with severely depressed CTR — likely cannibalized by Google\'s AI Overviews; Ahrefs measures ~60% CTR drop, Pew ~47%), 💎 Hidden gems (great CTR but few impressions: these posts convert when seen). Each opportunity includes the recommended action, the next MCP tool to run, and an estimated click lift. Requires Pro and a connected GSC property.',
+      'description' => 'Find Search Console opportunities in four groups: close to first page (ranking 5 to 15 with many impressions), title and meta (many impressions, low CTR), AI Overview suspects (top 5 with a very low CTR) and hidden gems (high CTR, few impressions). Each one comes with a recommended action, the next tool to run and an estimated click gain. Requires Pro and a connected GSC property.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -1060,7 +1060,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_gsc_ai_overview_suspects',
-      'description' => 'Surfaces queries where this site ranks in the top 5 but clicks-through is severely below the position curve (under 35% of expected) — the signature pattern of Google\'s AI Overview cannibalizing the click. Independent studies measure AI Overviews dropping CTR 47% (Pew) to 60% (Ahrefs) on impacted queries. There is no direct fix that "beats" AI Overviews; the play is to be the source they cite, and to diversify traffic. Requires Pro and a connected GSC property.',
+      'description' => 'List queries where the site ranks in the top 5 but gets under 35% of the clicks expected at that position, the usual sign of a Google AI Overview answering in its place. Requires Pro and a connected GSC property.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -1091,7 +1091,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_gsc_site_pulse',
-      'description' => 'Site-level Search Console pulse: returns total clicks, impressions, average position, and CTR for the property over the period, plus period-over-period deltas. The "is the site growing?" answer in one call. Same trend shape as mwseo_gsc_post_pulse but at the site level. Requires Pro and a connected GSC property.',
+      'description' => 'Get the site\'s Search Console totals for a period (clicks, impressions, average position, CTR) and the change from the previous period. Requires Pro and a connected GSC property.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -1112,7 +1112,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_gsc_weekly_digest',
-      'description' => 'One-call snapshot of a property: site totals + period-over-period trends, the top opportunity in each Quick Wins category, the pages that moved the most in clicks, and search queries that entered the data this period. Designed as the entry point for a weekly /pulse workflow — composes site_pulse + quick_wins + movers + new-query analysis into a single call. Requires Pro and a connected GSC property.',
+      'description' => 'Get a Search Console digest in one call: site totals and trends, the top opportunity of each Quick Wins group, the pages that moved the most, and queries that appeared this period. Requires Pro and a connected GSC property.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -1133,7 +1133,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_gsc_post_pulse',
-      'description' => 'Per-post Search Console pulse: returns a one-line human headline ("This post has X impressions/month, ranking #N on average, clicks up Y%"), top queries the post ranks for, and trend comparisons (clicks/impressions/position) vs. the previous period. Designed for the "what\'s happening with my post" moment. Requires Pro and a connected GSC property.',
+      'description' => 'Get the Search Console figures of one post: a one-line summary, its top queries, and clicks, impressions and position compared with the previous period. Requires Pro and a connected GSC property.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -1164,7 +1164,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_gsc_top_queries',
-      'description' => 'Top search queries from Google Search Console, optionally scoped to a single page URL or country. Returns query, clicks, impressions, CTR, and average position. Use this for free-form exploration; use mwseo_gsc_quick_wins for actionable opportunities. Requires Pro and a connected GSC property.',
+      'description' => 'List the top search queries from Search Console (clicks, impressions, CTR, position), for the site or for one page or country. For opportunities, use mwseo_gsc_quick_wins. Requires Pro and a connected GSC property.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -1181,7 +1181,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_gsc_top_pages',
-      'description' => 'Top pages by clicks from Google Search Console. Returns each page URL with clicks, impressions, CTR, average position, and the matched WP post_id/title where the URL resolves to a known post. Requires Pro and a connected GSC property.',
+      'description' => 'List the top pages by clicks from Search Console (clicks, impressions, CTR, position), each matched to its post when there is one. Requires Pro and a connected GSC property.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -1196,7 +1196,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_gsc_set_property',
-      'description' => 'Set the active Google Search Console property to query. Use mwseo_gsc_status first to see available properties. The property is a verified site URL like "https://example.com/" or "sc-domain:example.com". Requires Pro and GSC connected.',
+      'description' => 'Choose the Search Console property to query, for example "https://example.com/" or "sc-domain:example.com". See mwseo_gsc_status for the list. Requires Pro and a connected GSC property.',
       'category' => 'SEO Engine',
       'accessLevel' => 'write',
       'inputSchema' => [
@@ -1211,7 +1211,7 @@ class Meow_MWSEO_MCP {
     // Post Management
     $tools[] = [
       'name' => 'mwseo_skip_post',
-      'description' => 'Mark a post to skip SEO analysis. Use this for posts that should not be analyzed (e.g., drafts, private pages, or content you do not want indexed). The post will be excluded from SEO scoring and reports.',
+      'description' => 'Exclude a post from SEO analysis, scoring and reports.',
       'category' => 'SEO Engine',
       'accessLevel' => 'write',
       'inputSchema' => [
@@ -1236,7 +1236,7 @@ class Meow_MWSEO_MCP {
     if ( $aiVisibility && $aiVisibility->is_enabled() ) {
       $tools[] = [
         'name' => 'mwseo_ai_visibility_brands',
-        'description' => 'List the brands or products tracked by AI Visibility, with their AI Visibility score (0-100), their rank on each AI provider (OpenAI, Anthropic, Google...), how many checks mentioned them, sentiment, and when they were last scanned. Use this to answer "how visible is my brand in AI assistants" or to find which tracked products are invisible to AI search.',
+        'description' => 'List the brands or products tracked by AI Visibility: score (0-100), rank on each AI provider, number of mentions, sentiment and last scan.',
         'category' => 'SEO Engine',
         'accessLevel' => 'read',
         'inputSchema' => [ 'type' => 'object' ]
@@ -1244,7 +1244,7 @@ class Meow_MWSEO_MCP {
 
       $tools[] = [
         'name' => 'mwseo_ai_visibility_detail',
-        'description' => 'Get the full AI Visibility breakdown for one tracked brand: every question tested, whether each AI provider mentioned the brand and at what rank, the competitors recommended alongside it, and the trend over past scans. Use this to understand WHY a brand ranks well or poorly, and which questions it is missing from.',
+        'description' => 'Get the AI Visibility detail of one brand: each question tested, whether each AI provider mentioned the brand and at what rank, the competitors named with it, and the trend over past scans.',
         'category' => 'SEO Engine',
         'accessLevel' => 'read',
         'inputSchema' => [
@@ -1261,7 +1261,7 @@ class Meow_MWSEO_MCP {
 
       $tools[] = [
         'name' => 'mwseo_ai_visibility_suggest_questions',
-        'description' => 'Propose the buyer-intent questions worth testing for a brand or product, without creating anything. Questions are about the category (e.g. "best plugin to find unused media in WordPress"), never about the brand by name. Use this to review a question set before adding a brand, or to hand a list to a human to paste into the admin.',
+        'description' => 'Propose the questions worth testing for a brand or product, about its category and never naming the brand. Nothing is created.',
         'category' => 'SEO Engine',
         'accessLevel' => 'read',
         'inputSchema' => [
@@ -1287,7 +1287,7 @@ class Meow_MWSEO_MCP {
 
       $tools[] = [
         'name' => 'mwseo_ai_visibility_add_brand',
-        'description' => 'Start tracking a brand or product in AI Visibility. Creates it with a set of questions (yours, or generated from the name and description when you pass none) and returns the brand_id. Adding a brand does not scan it: run mwseo_ai_visibility_scan afterwards to get a score.',
+        'description' => 'Start tracking a brand or product in AI Visibility, with your questions or generated ones, and return its brand_id. It is not scanned: run mwseo_ai_visibility_scan next.',
         'category' => 'SEO Engine',
         'accessLevel' => 'write',
         'inputSchema' => [
@@ -1322,7 +1322,7 @@ class Meow_MWSEO_MCP {
 
       $tools[] = [
         'name' => 'mwseo_ai_visibility_scan',
-        'description' => 'Scan a tracked brand: ask every question on every configured AI provider and record whether the brand was recommended, at what rank, and against which competitors. This spends real money (one AI call per question per provider), so the first call is always a dry run reporting the plan and the estimated cost, and nothing runs until you call again with confirm set to true. Scanning is chunked so it never times out: each call runs a few units and returns the batch and next_offset to pass back, until remaining reaches 0 and the score is finalized.',
+        'description' => 'Scan a tracked brand: ask every question to every configured AI provider and record whether the brand was recommended, at what rank and against whom. It costs money (one AI call per question per provider): the first call only reports the plan and the estimated cost, and nothing runs until you call again with confirm true. It runs in batches: pass back next_offset until remaining is 0.',
         'category' => 'SEO Engine',
         'accessLevel' => 'write',
         'inputSchema' => [
@@ -1358,7 +1358,7 @@ class Meow_MWSEO_MCP {
 
       $tools[] = [
         'name' => 'mwseo_ai_visibility_delete_brand',
-        'description' => 'Stop tracking a brand and permanently delete it with all of its scan history. Call once without confirm to see what would be deleted, then again with confirm set to true.',
+        'description' => 'Stop tracking a brand and delete it for good with its scan history. The first call shows what would be deleted; call again with confirm true.',
         'category' => 'SEO Engine',
         'accessLevel' => 'write',
         'inputSchema' => [
@@ -1378,6 +1378,21 @@ class Meow_MWSEO_MCP {
         ]
       ];
     }
+
+    // Hints for the assistant's own safety prompts: which tools only read, and which can do
+    // real damage. Derived here once, from each tool's access level, so a new tool gets them
+    // without anyone having to remember.
+    $destructive = [ 'mwseo_set_robots_txt', 'mwseo_ai_visibility_delete_brand' ];
+    foreach ( $tools as &$tool ) {
+      if ( strpos( $tool['name'] ?? '', 'mwseo_' ) !== 0 || isset( $tool['annotations'] ) ) {
+        continue;
+      }
+      $tool['annotations'] = [
+        'readOnlyHint' => ( $tool['accessLevel'] ?? '' ) === 'read',
+        'destructiveHint' => in_array( $tool['name'], $destructive, true ),
+      ];
+    }
+    unset( $tool );
 
     return $tools;
   }

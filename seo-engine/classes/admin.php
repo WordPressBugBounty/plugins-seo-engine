@@ -39,7 +39,10 @@ class Meow_MWSEO_Admin extends MeowKit_MWSEO_Admin {
 		}
 		if ( $this->core->is_post_noindexed( $post_id ) ) {
 			$robots['noindex'] = true;
-			$robots['follow'] = true;
+			// An imported nofollow stays: "nofollow, follow" would contradict itself.
+			if ( empty( $robots['nofollow'] ) ) {
+				$robots['follow'] = true;
+			}
 			unset( $robots['index'], $robots['max-image-preview'] );
 		}
 		return $robots;
@@ -50,76 +53,111 @@ class Meow_MWSEO_Admin extends MeowKit_MWSEO_Admin {
 		// Step back when another SEO plugin is handling the frontend meta tags.
 		if( !$this->core->should_render_frontend_meta() ) { return; }
 
-		// use open graph tags for social networks, we should use the featured image, title and excerpt
-		if ( is_single() || is_page() ) {
-			$featured_image = apply_filters( 'mwseo_featured_image', get_the_post_thumbnail_url(), get_the_ID() );
-			$featured_image_alt = get_post_meta( get_post_thumbnail_id(), '_wp_attachment_image_alt', true );
-			$excerpt = get_the_excerpt();
-			$title = get_the_title();
-			$site_name = get_bloginfo('name');
-			$site_url = get_bloginfo('url');
-			$site_domain_name = parse_url($site_url, PHP_URL_HOST);
-			$site_description = get_bloginfo('description');
-			$site_icon = get_site_icon_url();
+		$tags = $this->build_social_tags();
+		$tags = apply_filters( 'mwseo_social_tags', $tags );
+		if ( empty( $tags ) ) { return; }
 
-			$site_twitter = $this->core->get_option('social_networks_twitter', null);
-			if ( !empty( $site_twitter ) ) {
-				$site_twitter = $site_twitter[0] === '@' ? $site_twitter : '@' . $site_twitter;
-			}
-
-			$site_facebook_app_id = $this->core->get_option('social_networks_facebook_app_id', null);
-			
-			#region General Open Graph tags
-			
-			echo '<meta property="og:site_name" content="' . esc_attr($site_name) . '">';
-			echo '<meta property="og:url" content="' . esc_url(get_permalink()) . '">';
-			echo '<meta property="og:title" content="' . esc_attr($title) . '">';
-			echo '<meta property="og:description" content="' . esc_attr($excerpt) . '">';
-			echo '<meta property="og:image" content="' . esc_url($featured_image) . '">';
-			echo '<meta property="og:image:alt" content="' . esc_attr($featured_image_alt) . '">';
-			// Homepage (whether "Latest posts" or a static page in Settings → Reading) is
-			// a "website" per OG spec; only single posts/pages get "article".
-			$og_type = is_front_page() ? 'website' : 'article';
-			echo '<meta property="og:type" content="' . esc_attr( $og_type ) . '">';
-			echo '<meta property="og:locale" content="' . esc_attr(get_locale()) . '">';
-			echo '<meta property="og:locale:alternate" content="' . esc_attr(get_locale()) . '">';
-			echo '<meta property="og:site" content="' . esc_url($site_url) . '">';
-			echo '<meta property="og:site_description" content="' . esc_attr($site_description) . '">';
-			echo '<meta property="og:site_icon" content="' . esc_url($site_icon) . '">';
-
-			if ( !empty( $site_twitter ) ) {
-				echo '<meta property="og:site_twitter" content="' . esc_attr($site_twitter) . '">';
-			}
-
-			#endregion
-
-			#region Twitter Open Graph tags
-			echo '<!-- Twitter Meta Tags -->';
-			echo '<meta name="twitter:card" content="summary_large_image">';
-			echo '<meta name="twitter:image" content="' . esc_url($featured_image) . '">';
-			echo '<meta name="twitter:image:alt" content="' . esc_attr($featured_image_alt) . '">';
-
-			echo '<meta name="twitter:title" content="' . esc_attr($title) . '">';
-			echo '<meta name="twitter:description" content="' . esc_attr($excerpt) . '">';
-
-			echo '<meta name="twitter:domain" content="' . esc_attr($site_domain_name) . '">';
-			echo '<meta name="twitter:url" content="' . esc_url(get_permalink()) . '">';
-
-			if ( !empty( $site_twitter ) ) {
-				echo '<meta name="twitter:site" content="' . esc_attr($site_twitter) . '">';
-				echo '<meta name="twitter:creator" content="' . esc_attr($site_twitter) . '">';
-			};
-			#endregion
-
-			#region Facebook Open Graph tags
-			if ( !empty( $site_facebook_app_id ) ) {
-				echo '<!-- Facebook Meta Tags -->';
-				echo '<meta property="fb:app_id" content="' . esc_attr($site_facebook_app_id) . '">';
-			}
-			#endregion
-
-			echo '<!-- Open Graph Meta Tags Powered With Love By SEO Engine 😽 -->';
+		echo "\n<!-- Open Graph Meta Tags Powered With Love By SEO Engine 😽 -->\n";
+		foreach ( $tags as $tag ) {
+			// Empty tags are worse than none: scrapers take them as "no value" and stop looking.
+			if ( !isset( $tag[1] ) || $tag[1] === '' || $tag[1] === null ) { continue; }
+			$attr = strpos( $tag[0], 'twitter:' ) === 0 ? 'name' : 'property';
+			$is_url = in_array( $tag[0], array( 'og:url', 'og:image', 'twitter:image', 'article:publisher' ), true );
+			$value = $is_url ? esc_url( $tag[1] ) : esc_attr( $tag[1] );
+			echo '<meta ' . $attr . '="' . esc_attr( $tag[0] ) . '" content="' . $value . '">' . "\n";
 		}
+	}
+
+	/**
+	 * Open Graph + Twitter tags as [ property, value ] pairs, for the current page.
+	 * Title and description are the same as the <title> and meta description (SEO values first),
+	 * so a page shared on social networks reads like it does on Google.
+	 */
+	function build_social_tags() {
+		$is_term = is_category() || is_tag() || is_tax();
+		$is_singular = is_singular();
+		if ( !$is_singular && !$is_term && !is_home() && !is_front_page() && !is_post_type_archive() ) {
+			return array();
+		}
+
+		$post = $is_singular ? get_queried_object() : null;
+		if ( $is_singular && !$post instanceof WP_Post ) { return array(); }
+
+		$title = $this->core->build_title( $post );
+		$description = trim( preg_replace( '/\s+/u', ' ', $this->core->build_excerpt( $post ) ) );
+		$image = $this->core->get_social_image( $post, $is_term ? get_queried_object() : null );
+
+		$url = '';
+		if ( $is_singular ) {
+			$canonical = get_post_meta( $post->ID, '_mwseo_canonical', true );
+			$url = !empty( $canonical ) ? $canonical : get_permalink( $post );
+		}
+		else if ( $is_term ) {
+			$link = get_term_link( get_queried_object() );
+			$url = is_wp_error( $link ) ? '' : $link;
+		}
+		else if ( is_post_type_archive() ) {
+			$post_type = get_query_var( 'post_type' );
+			$url = get_post_type_archive_link( is_array( $post_type ) ? reset( $post_type ) : $post_type );
+		}
+		else if ( is_home() && ( $page_for_posts = (int) get_option( 'page_for_posts' ) ) ) {
+			$url = get_permalink( $page_for_posts );
+		}
+		else {
+			$url = home_url( '/' );
+		}
+
+		$type = 'website';
+		if ( $is_singular && !is_front_page() ) {
+			$type = $post->post_type === 'product' ? 'product' : 'article';
+		}
+
+		$site_twitter = trim( (string) $this->core->get_option( 'social_networks_twitter', '' ) );
+		if ( $site_twitter !== '' && $site_twitter[0] !== '@' ) {
+			$site_twitter = '@' . $site_twitter;
+		}
+
+		$tags = array(
+			array( 'og:locale', get_locale() ),
+			array( 'og:type', $type ),
+			array( 'og:title', $title ),
+			array( 'og:description', $description ),
+			array( 'og:url', $url ),
+			array( 'og:site_name', get_bloginfo( 'name' ) ),
+		);
+
+		if ( $type === 'article' ) {
+			$tags[] = array( 'article:publisher', $this->core->get_option( 'social_networks_facebook_page', '' ) );
+			$tags[] = array( 'article:published_time', get_post_time( 'c', true, $post ) );
+			$tags[] = array( 'article:modified_time', get_post_modified_time( 'c', true, $post ) );
+		}
+		else if ( $type === 'product' && function_exists( 'wc_get_product' ) ) {
+			$product = wc_get_product( $post->ID );
+			if ( $product && $product->get_price() !== '' ) {
+				$tags[] = array( 'product:price:amount', wc_format_decimal( $product->get_price(), wc_get_price_decimals() ) );
+				$tags[] = array( 'product:price:currency', get_woocommerce_currency() );
+			}
+		}
+
+		if ( $image ) {
+			$tags[] = array( 'og:image', $image['url'] );
+			$tags[] = array( 'og:image:width', $image['width'] );
+			$tags[] = array( 'og:image:height', $image['height'] );
+			$tags[] = array( 'og:image:alt', $image['alt'] );
+		}
+
+		$tags[] = array( 'twitter:card', $image ? 'summary_large_image' : 'summary' );
+		$tags[] = array( 'twitter:title', $title );
+		$tags[] = array( 'twitter:description', $description );
+		if ( $image ) {
+			$tags[] = array( 'twitter:image', $image['url'] );
+			$tags[] = array( 'twitter:image:alt', $image['alt'] );
+		}
+		$tags[] = array( 'twitter:site', $site_twitter );
+
+		$tags[] = array( 'fb:app_id', $this->core->get_option( 'social_networks_facebook_app_id', '' ) );
+
+		return $tags;
 	}
 
 	function admin_enqueue_scripts() {
@@ -158,8 +196,8 @@ class Meow_MWSEO_Admin extends MeowKit_MWSEO_Admin {
 			'google_search_console' => $this->core->get_google_search_console_state(),
 			'blog_name' => trim( get_bloginfo( 'name' ) ),
 			'active_seo_plugins' => [
-				'yoast'      => class_exists( 'WPSEO_Frontend' ),
-				'all_in_one' => class_exists( 'All_in_One_SEO_Pack' ),
+				'yoast'      => defined( 'WPSEO_VERSION' ) || class_exists( 'WPSEO_Frontend' ),
+				'all_in_one' => defined( 'AIOSEO_VERSION' ) || class_exists( 'All_in_One_SEO_Pack' ),
 				'rank_math'  => class_exists( 'RankMath' ),
 				'seopress'   => defined( 'SEOPRESS_VERSION' ),
 			]

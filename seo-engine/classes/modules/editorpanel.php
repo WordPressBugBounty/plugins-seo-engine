@@ -48,6 +48,16 @@ class Meow_MWSEO_Modules_EditorPanel
 					'auth_callback' => $auth,
 				) );
 			}
+			register_post_meta( $post_type, '_mwseo_social_image', array(
+				'type' => 'string',
+				'single' => true,
+				'default' => '',
+				'show_in_rest' => true,
+				'sanitize_callback' => function( $value ) {
+					return esc_url_raw( trim( (string) $value ) );
+				},
+				'auth_callback' => $auth,
+			) );
 			register_rest_field( $post_type, 'mwseo_panel', array(
 				'get_callback' => array( $this, 'get_panel_data' ),
 				'schema' => array( 'type' => 'object', 'context' => array( 'edit' ), 'readonly' => true ),
@@ -81,7 +91,7 @@ class Meow_MWSEO_Modules_EditorPanel
 		}
 		$file = MWSEO_PATH . '/app/editor-panel.js';
 		wp_enqueue_script( 'mwseo-editor-panel', MWSEO_URL . 'app/editor-panel.js',
-			array( 'wp-plugins', 'wp-editor', 'wp-edit-post', 'wp-element', 'wp-components', 'wp-data', 'wp-i18n' ),
+			array( 'wp-plugins', 'wp-editor', 'wp-edit-post', 'wp-element', 'wp-components', 'wp-data', 'wp-i18n', 'wp-block-editor' ),
 			file_exists( $file ) ? filemtime( $file ) : MWSEO_VERSION, true );
 
 		$more_url = '';
@@ -93,6 +103,7 @@ class Meow_MWSEO_Modules_EditorPanel
 			'titleMax' => (int) $this->core->get_option( 'title_length_max', 75 ),
 			'excerptMax' => (int) $this->core->get_option( 'excerpt_length_max', 160 ),
 			'moreUrl' => $more_url,
+			'social' => (bool) $this->core->get_option( 'social_networks', false ),
 		) ) . ';', 'before' );
 	}
 }

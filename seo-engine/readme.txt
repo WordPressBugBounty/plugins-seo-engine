@@ -1,15 +1,15 @@
-=== SEO Engine - Smart SEO with AI, Schema & Redirection for WordPress ===
+=== SEO Engine - AI SEO, Lightweight, with MCP for AI Agents ===
 Contributors: TigrouMeow
-Tags: seo, redirection, sitemap, schema, analytics
+Tags: seo, ai-seo, schema, sitemap, mcp
 Donate link: https://www.patreon.com/meowapps
 Requires at least: 6.0
 Tested up to: 7.1
-Stable tag: 1.0.5
+Stable tag: 1.0.6
 Requires PHP: 8.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Made it through the SEO plugin wasteland? You've earned a coffee ☺️ Quietly powerful AI SEO that actually works. No bloat, just results. Enjoy! 💕
+Lightweight AI SEO: AI writes your titles and excerpts, clean schema and sitemaps, and MCP so Claude or ChatGPT can handle your SEO.
 
 == Description ==
 
@@ -299,6 +299,17 @@ No. The Redirections & 404 module handles URL redirects (301, 302, 307, 308, 410
 Yes, and it is fully automatic. When you publish or update a post, SEO Engine instantly notifies Bing, Yandex, Naver and every IndexNow-compatible engine, so your content gets crawled right away instead of waiting. The verification key is generated and served for you; there is nothing to configure. Note that Google does not use IndexNow and keeps reading your sitemap instead.
 
 == Changelog ==
+
+= 1.0.6 (2026/12/06) =
+* Add: AI Visibility: providers can now search the web before answering, and the pages they cite are recorded.
+* Add: Social Networks: default social image plus a per-post social image, and tags for product categories.
+* Update: Social tags now use the SEO title and description, output cleaner tags, and the Yoast import covers more fields.
+* Update: Sitemap: leaves out noindex pages, WooCommerce cart, checkout and account pages, and empty terms; Exclude Posts now accepts any post type or typed IDs.
+* Update: Settings: AI Engine missing and AI Engine without an AI provider are now reported separately.
+* Fix: Analysis: now judges the title and description actually published by SEOPress, Yoast or Rank Math, including their templates.
+* Fix: Analysis: paragraphs are no longer glued together before the grammar check.
+* Fix: Main Content: finds the real page content on Elementor and blog-card layouts instead of the first card.
+* Fix: Posts: handles cases where a post no longer exists.
 
 = 1.0.5 (2026/11/24) =
 * Add: The analysis now lists which AI checks could not run and the reason.

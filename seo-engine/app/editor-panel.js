@@ -2,13 +2,41 @@
 ( function( wp, config ) {
   const { createElement: el, useEffect } = wp.element;
   const { useSelect, useDispatch } = wp.data;
-  const { TextControl, TextareaControl } = wp.components;
+  const { TextControl, TextareaControl, Button, BaseControl } = wp.components;
+  const { MediaUpload, MediaUploadCheck } = wp.blockEditor || {};
   const { __, sprintf } = wp.i18n;
   const PluginDocumentSettingPanel = ( wp.editor && wp.editor.PluginDocumentSettingPanel ) || wp.editPost.PluginDocumentSettingPanel;
   const PANEL = 'mwseo-editor-panel/mwseo-editor-panel';
   const OPENED_ONCE = 'mwseo-editor-panel-opened-once';
   const TITLE_KEY = '_kiss_seo_title';
   const EXCERPT_KEY = '_kiss_seo_excerpt';
+  const IMAGE_KEY = '_mwseo_social_image';
+
+  // Social image, picked from the Media Library. Stored as a URL, like Yoast's, so imports map 1:1.
+  const socialImage = ( url, onChange ) => {
+    if ( !MediaUpload || !MediaUploadCheck ) {
+      return null;
+    }
+    return el( BaseControl, {
+      label: __( 'Social Image', 'seo-engine' ),
+      help: __( 'Shown when this page is shared. Empty: the featured image, then the default image.', 'seo-engine' ),
+      __nextHasNoMarginBottom: true,
+    },
+      url && el( 'img', { src: url, alt: '', style: { display: 'block', maxWidth: '100%', marginBottom: 8, borderRadius: 2 } } ),
+      el( MediaUploadCheck, null,
+        el( MediaUpload, {
+          allowedTypes: [ 'image' ],
+          onSelect: ( media ) => onChange( media && media.url ? media.url : '' ),
+          render: ( { open } ) => el( 'div', { style: { display: 'flex', gap: 8 } },
+            el( Button, { variant: 'secondary', onClick: open },
+              url ? __( 'Replace', 'seo-engine' ) : __( 'Choose an image', 'seo-engine' ) ),
+            url && el( Button, { variant: 'tertiary', isDestructive: true, onClick: () => onChange( '' ) },
+              __( 'Remove', 'seo-engine' ) )
+          ),
+        } )
+      )
+    );
+  };
 
   // Same rule as Quick Edit: count the custom value, or the default it falls back to.
   const counter = ( value, fallback, max ) => {
@@ -68,6 +96,8 @@
         rows: 4,
         __nextHasNoMarginBottom: true,
       } ),
+      config.social && el( 'div', { style: { height: 16 } } ),
+      config.social && socialImage( meta[ IMAGE_KEY ] || '', setMeta( IMAGE_KEY ) ),
       el( 'p', { style: { marginTop: 16, marginBottom: 0 } },
         panel.no_index
           ? __( 'Hidden from search engines (No Index).', 'seo-engine' )

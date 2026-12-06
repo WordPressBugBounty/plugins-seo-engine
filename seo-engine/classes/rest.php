@@ -718,6 +718,10 @@ class Meow_MWSEO_Rest
 			if ( isset( $params['changes'] ) && is_array( $params['changes'] ) ) {
 				$options = $this->core->patch_options( $params['changes'] );
 				$success = !!$options;
+				// A static custom sitemap only changes when rebuilt, so apply new exclusions right away.
+				if ( $success && preg_grep( '/^sitemap_exclud/', array_keys( $params['changes'] ) ) ) {
+					$this->core->generate_sitemap();
+				}
 				return new WP_REST_Response([ 'success' => $success, 'message' => $success ? 'OK' : __( 'Could not update options.', 'seo-engine' ), 'options' => $options ], 200 );
 			}
 			$value = $params['options'] ?? null;
@@ -1402,6 +1406,7 @@ class Meow_MWSEO_Rest
 					'gsc' => $gsc_row,
 					'no_index' => $no_index,
 					'canonical_url' => get_post_meta($post->ID, '_mwseo_canonical', true),
+					'social_image' => get_post_meta($post->ID, '_mwseo_social_image', true),
 				];
 				if ( $accessor === 'visitors' ) {
 					$row['visitors_30d'] = isset( $visitor_totals[ $post->ID ] ) ? (int) $visitor_totals[ $post->ID ] : 0;
@@ -1494,18 +1499,21 @@ class Meow_MWSEO_Rest
 				];
 			}
 
-			$post = get_posts( $post_search )[0];
+			$post = get_posts( $post_search )[0] ?? null;
 
 			if ( !$post && $has_featured_image ) {
 				unset( $post_search['meta_query'] );
-				$post = get_posts( $post_search )[0];
+				$post = get_posts( $post_search )[0] ?? null;
 			}
 
 		}
 
-		$featured_image = get_the_post_thumbnail_url( $post->ID, 'full' );
-		$featured_image = $featured_image ? $featured_image : "https://placehold.co/1200x630?text=No+Featured+Image";
-		$featured_image = apply_filters( 'mwseo_sns_featured_image', $featured_image, $post->ID );
+		// Same title, description and image as the Open Graph tags on the frontend.
+		// The site may have no published post at all: the preview then shows the placeholder.
+		$post_id = $post->ID ?? 0;
+		$image = $post_id ? $this->core->get_social_image( $post ) : null;
+		$featured_image = $image ? $image['url'] : "https://placehold.co/1200x630?text=No+Image";
+		$featured_image = apply_filters( 'mwseo_sns_featured_image', $featured_image, $post_id );
 
 		
 
@@ -1513,8 +1521,8 @@ class Meow_MWSEO_Rest
 			'success' => true,
 			'data' => [
 
-				'title' => $post->post_title,
-				'excerpt' => $post->post_excerpt,
+				'title' => $post_id ? $this->core->build_title( $post ) : '',
+				'excerpt' => $post_id ? $this->core->build_excerpt( $post ) : '',
 				'featured' => $featured_image,
 				'domain' => preg_replace( '/^https?:\/\/(www\.)?/', '', get_site_url() ),
 
@@ -1637,6 +1645,11 @@ class Meow_MWSEO_Rest
 		$canonical_url = $params['canonical_url'] ?? null;
 		if ( $canonical_url !== null ) {
 			$this->update_or_delete_post_meta( $post_id, '_mwseo_canonical', $canonical_url );
+		}
+
+		$social_image = $params['social_image'] ?? null;
+		if ( $social_image !== null ) {
+			$this->update_or_delete_post_meta( $post_id, '_mwseo_social_image', esc_url_raw( trim( $social_image ) ) );
 		}
 
 
@@ -1886,49 +1899,58 @@ class Meow_MWSEO_Rest
 			$search = isset($params['search']) ? $params['search'] : '';
 			$offset = isset($params['offset']) ? intval($params['offset']) : 0;
 			$limit = isset($params['limit']) ? intval($params['limit']) : 10;
+			$ids = isset( $params['ids'] ) ? array_filter( array_map( 'intval', (array) $params['ids'] ) ) : null;
+
+			// 'any' is every public post type (pages, products...), for pickers like the sitemap exclusions.
+			$post_types = [ 'post' ];
+			if ( ( $params['post_types'] ?? 'post' ) === 'any' ) {
+				$post_types = array_values( array_diff( get_post_types( [ 'public' => true ], 'names' ), [ 'attachment' ] ) );
+			}
 
 			global $wpdb;
-			$searchPlaceholder = $search ? '%' . $search . '%' : '';
-			$where_search_clause = $search ? $wpdb->prepare(
-				"AND ( p.post_title LIKE %s OR p.post_content LIKE %s OR p.post_name LIKE %s ) ",
-				$searchPlaceholder,
-				$searchPlaceholder,
-				$searchPlaceholder
-			) : '';
+			$where = "p.post_type IN ('" . implode( "','", array_map( 'esc_sql', $post_types ) ) . "')
+				AND p.post_status IN ('publish', 'draft', 'private')";
+			if ( $ids !== null ) {
+				$where .= empty( $ids ) ? ' AND 0' : ' AND p.ID IN (' . implode( ',', $ids ) . ')';
+			}
+			else if ( $search !== '' ) {
+				$like = '%' . $wpdb->esc_like( $search ) . '%';
+				$where .= $wpdb->prepare( ' AND ( p.post_title LIKE %s OR p.post_content LIKE %s OR p.post_name LIKE %s', $like, $like, $like );
+				// Typing an ID finds that post.
+				$where .= ctype_digit( (string) $search ) ? $wpdb->prepare( ' OR p.ID = %d )', (int) $search ) : ' )';
+			}
 
 			$posts = $wpdb->get_results(
 				$wpdb->prepare(
-					"SELECT p.ID, p.post_title, p.post_date, p.post_status, u.display_name as author
-					FROM $wpdb->posts p 
+					"SELECT p.ID, p.post_title, p.post_type, p.post_date, p.post_status, u.display_name as author
+					FROM $wpdb->posts p
 					LEFT JOIN $wpdb->users u ON p.post_author = u.ID
-					WHERE p.post_type = 'post' 
-					AND p.post_status IN ('publish', 'draft', 'private')
-					$where_search_clause 
-					ORDER BY p.post_date DESC 
-					LIMIT %d, %d", 
-					$offset, 
-					$limit
-				), 
+					WHERE $where
+					ORDER BY p.post_date DESC
+					LIMIT %d, %d",
+					$offset,
+					$ids !== null ? max( count( $ids ), 1 ) : $limit
+				),
 				OBJECT
 			);
 
-			$posts_count = (int)$wpdb->get_var(
-				"SELECT COUNT(*)
-				FROM $wpdb->posts p 
-				WHERE p.post_type = 'post' 
-				AND p.post_status IN ('publish', 'draft', 'private')
-				$where_search_clause"
-			);
+			$posts_count = (int) $wpdb->get_var( "SELECT COUNT(*) FROM $wpdb->posts p WHERE $where" );
 
-			$data = array_map(function($post) {
+			$multiple_types = count( $post_types ) > 1;
+			$data = array_map( function( $post ) use ( $multiple_types ) {
+				$title = $post->post_title !== '' ? $post->post_title : '#' . $post->ID;
+				if ( $multiple_types ) {
+					$type = get_post_type_object( $post->post_type );
+					$title .= ' (' . ( $type ? $type->labels->singular_name : $post->post_type ) . ')';
+				}
 				return [
-					'id' => $post->ID,
-					'title' => $post->post_title,
+					'id' => (int) $post->ID,
+					'title' => $title,
 					'date' => $post->post_date,
 					'author' => $post->author,
 					'status' => $post->post_status
 				];
-			}, $posts);
+			}, $posts );
 
 			return new WP_REST_Response([
 				'success' => true,
@@ -2451,12 +2473,16 @@ class Meow_MWSEO_Rest
 			}
 
 			$posts = isset( $status['posts'] ) ? (int) $status['posts'] : 0;
+			$terms = isset( $status['terms'] ) ? (int) $status['terms'] : 0;
 			$redirects = isset( $status['redirects'] ) ? (int) $status['redirects'] : 0;
 
 			// Build a separate message for posts and redirections.
 			$messages = [];
 			if ( $posts > 0 ) {
 				$messages[] = "$posts post(s) SEO data imported.";
+			}
+			if ( $terms > 0 ) {
+				$messages[] = "SEO data imported for $terms term(s) (categories, tags, product categories).";
 			}
 			if ( $redirects > 0 ) {
 				$messages[] = "$redirects redirection(s) imported.";
@@ -2470,6 +2496,7 @@ class Meow_MWSEO_Rest
 				'message' => implode( ' ', $messages ),
 				'data' => [
 					'posts' => $posts,
+					'terms' => $terms,
 					'redirects' => $redirects,
 				],
 			], 200 );

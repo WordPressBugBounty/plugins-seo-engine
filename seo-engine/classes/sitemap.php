@@ -93,20 +93,12 @@ class Meow_MWSEO_Sitemap extends WP_Sitemaps_Provider
   public function create_sitemap() {
     // Using the same settings as the WP core sitemap
     $excluded_post_types = $this->core->get_option( 'sitemap_excluded_post_types', [] );
-    $excluded_posts      = $this->core->get_option( 'sitemap_excluded_post_ids', [] );
+    $excluded_posts      = $this->core->get_sitemap_excluded_post_ids();
     $excluded_taxonomies = $this->core->get_option( 'sitemap_excluded_taxonomies', [] );
-    
+
     $sitemap_style       = $this->core->get_option( 'sitemap_style', 'default' );
     $sitemap_style       = $sitemap_style == 'default' ? '' : '-' . $sitemap_style;
     $this->style         = $sitemap_style;
-
-    // Convert excluded posts to integers (and log errors if any)
-    try {
-        $excluded_posts = array_map( 'intval', $excluded_posts );
-    } catch ( Exception $e ) {
-        $excluded_posts = [];
-        $this->core->log( '❌ (Sitemap) Error parsing excluded post ids.' );
-    }
 
     // * We want the same structure as the WP default sitemap ( With sub-sitemaps )
     // We’ll store each sub-sitemap file path + URL here
@@ -116,7 +108,6 @@ class Meow_MWSEO_Sitemap extends WP_Sitemaps_Provider
     $public_post_types = get_post_types( [ 'public' => true ], 'names' );
     // Like WordPress's sitemap, no attachment pages: they are thin, or redirect to their post.
     unset( $public_post_types['attachment'] );
-    @unlink( ABSPATH . 'wp-sitemap-posts-attachment-1.xml' );
     foreach ( $excluded_post_types as $excluded_type ) {
         if ( isset( $public_post_types[ $excluded_type ] ) ) {
             unset( $public_post_types[ $excluded_type ] );
@@ -163,6 +154,18 @@ class Meow_MWSEO_Sitemap extends WP_Sitemaps_Provider
                 'loc' => site_url( '/' . $sub_sitemap_data['filename'] ),
             ];
         }
+    }
+
+    // A sub-sitemap that wasn't rebuilt (type excluded, nothing left in it) would stay online with stale URLs.
+    $built = array_map( function( $item ) { return basename( $item['loc'] ); }, $sitemaps );
+    $files = array_merge( glob( ABSPATH . 'wp-sitemap-posts-*-1.xml' ) ?: [], glob( ABSPATH . 'wp-sitemap-taxonomies-*-1.xml' ) ?: [] );
+    foreach ( $files as $file ) {
+        if ( ! in_array( basename( $file ), $built, true ) ) {
+            @unlink( $file );
+        }
+    }
+    if ( ! in_array( 'wp-sitemap-users-1.xml', $built, true ) ) {
+        @unlink( ABSPATH . 'wp-sitemap-users-1.xml' );
     }
 
     // * Now we create the main sitemap index file
@@ -222,6 +225,7 @@ private function create_sitemap_for_post_type( $post_type, $excluded_posts = [] 
     $posts = get_posts( $this->core->apply_language_filter( [
         'post_type'      => $post_type,
         'post__not_in'   => $excluded_posts,
+        'has_password'   => false,
         'orderby'        => 'modified',
         'order'          => 'DESC',
         'posts_per_page' =>  $this->core->get_option( 'sitemap_max_urls', 100 ),
@@ -290,7 +294,7 @@ private function create_sitemap_for_taxonomy( $taxonomy ) {
     // Get all public terms in the taxonomy
     $terms = get_terms( $this->core->apply_language_filter( [
         'taxonomy'   => $taxonomy,
-        'hide_empty' => false,
+        'hide_empty' => true,
     ], 'all' ) );
 
     if ( $wpml_lang ) {

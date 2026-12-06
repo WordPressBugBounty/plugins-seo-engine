@@ -774,10 +774,10 @@ class Meow_MWSEO_Core
 
 	// Kept in sync with the detection surfaced to the admin UI in admin.php.
 	function is_other_seo_plugin_active() {
-		return class_exists( 'WPSEO_Frontend' )       // Yoast SEO
-			|| class_exists( 'All_in_One_SEO_Pack' )  // All in One SEO
-			|| class_exists( 'RankMath' )             // Rank Math
-			|| defined( 'SEOPRESS_VERSION' );         // SEOPress
+		return defined( 'WPSEO_VERSION' ) || class_exists( 'WPSEO_Frontend' )            // Yoast SEO
+			|| defined( 'AIOSEO_VERSION' ) || class_exists( 'All_in_One_SEO_Pack' ) // All in One SEO
+			|| class_exists( 'RankMath' )                                            // Rank Math
+			|| defined( 'SEOPRESS_VERSION' );                                        // SEOPress
 	}
 
 	// Whether SEO Engine should output its own frontend meta tags (title, description,
@@ -850,7 +850,6 @@ class Meow_MWSEO_Core
 		] );
 		$excluded_post_types = (array) $this->get_option( 'sitemap_excluded_post_types', [] );
 		$excluded_taxonomies = (array) $this->get_option( 'sitemap_excluded_taxonomies', [] );
-		$excluded_posts = array_filter( array_map( 'intval', (array) $this->get_option( 'sitemap_excluded_post_ids', [] ) ) );
 
 		if ( !empty( $excluded_providers ) ) {
 			add_filter( 'wp_sitemaps_add_provider', function( $provider, $name ) use ( $excluded_providers ) {
@@ -867,12 +866,32 @@ class Meow_MWSEO_Core
 				return array_diff_key( $taxonomies, array_flip( $excluded_taxonomies ) );
 			} );
 		}
-		if ( !empty( $excluded_posts ) ) {
-			add_filter( 'wp_sitemaps_posts_query_args', function( $args ) use ( $excluded_posts ) {
+		// Resolved when WordPress builds the sitemap, not here: WooCommerce and the filter are ready by then.
+		add_filter( 'wp_sitemaps_posts_query_args', function( $args ) {
+			$excluded_posts = $this->get_sitemap_excluded_post_ids();
+			if ( !empty( $excluded_posts ) ) {
 				$args['post__not_in'] = array_merge( isset( $args['post__not_in'] ) ? (array) $args['post__not_in'] : [], $excluded_posts );
-				return $args;
-			} );
+			}
+			return $args;
+		} );
+	}
+
+	// Every post left out of the sitemaps (WordPress's and ours): the exclusion list (which is
+	// also where "No Index" lives), noindex robots meta (imported), and WooCommerce's cart,
+	// checkout and account pages, which are never meant for search.
+	function get_sitemap_excluded_post_ids() {
+		global $wpdb;
+		$ids = array_map( 'intval', (array) $this->get_option( 'sitemap_excluded_post_ids', [] ) );
+		$noindexed = $wpdb->get_col( "SELECT post_id FROM {$wpdb->postmeta}
+			WHERE meta_key = '_mwseo_robots' AND meta_value LIKE '%noindex%'" );
+		$ids = array_merge( $ids, array_map( 'intval', (array) $noindexed ) );
+		if ( function_exists( 'wc_get_page_id' ) ) {
+			foreach ( [ 'cart', 'checkout', 'myaccount' ] as $page ) {
+				$ids[] = (int) wc_get_page_id( $page );
+			}
 		}
+		$ids = array_map( 'intval', (array) apply_filters( 'mwseo_sitemap_excluded_post_ids', $ids ) );
+		return array_values( array_unique( array_filter( $ids, function( $id ) { return $id > 0; } ) ) );
 	}
 
 	function should_render_frontend_meta() {
@@ -897,6 +916,49 @@ class Meow_MWSEO_Core
 		$excerpt = $this->build_excerpt( $post );
 		$excerpt = trim( strip_tags( $excerpt ) );
 		echo '<meta class="mwseo-meta" name="description" content="' . esc_html( $excerpt ) . '" />';
+	}
+
+	/**
+	 * The image used when sharing: the post's own social image, its featured image, the term's
+	 * thumbnail (WooCommerce product categories), then the default image from the settings.
+	 */
+	function get_social_image( $post, $term = null ) {
+		$candidates = array();
+		if ( $post instanceof WP_Post ) {
+			$candidates[] = get_post_meta( $post->ID, '_mwseo_social_image', true );
+			$thumbnail_id = (int) get_post_thumbnail_id( $post );
+			// Kept for sites hooked on it: it used to receive the featured image URL.
+			$featured = apply_filters( 'mwseo_featured_image', $thumbnail_id ? wp_get_attachment_image_url( $thumbnail_id, 'full' ) : '', $post->ID );
+			$candidates[] = $featured ? array( $featured, $thumbnail_id ) : '';
+		}
+		else if ( is_home() && ( $page_for_posts = (int) get_option( 'page_for_posts' ) ) ) {
+			$candidates[] = get_post_meta( $page_for_posts, '_mwseo_social_image', true );
+			$thumbnail_id = (int) get_post_thumbnail_id( $page_for_posts );
+			$candidates[] = $thumbnail_id ? array( wp_get_attachment_image_url( $thumbnail_id, 'full' ), $thumbnail_id ) : '';
+		}
+		if ( $term instanceof WP_Term ) {
+			$thumbnail_id = (int) get_term_meta( $term->term_id, 'thumbnail_id', true );
+			$candidates[] = $thumbnail_id ? array( wp_get_attachment_image_url( $thumbnail_id, 'full' ), $thumbnail_id ) : '';
+		}
+		$candidates[] = $this->get_option( 'social_networks_default_image', '' );
+
+		foreach ( $candidates as $candidate ) {
+			$url = is_array( $candidate ) ? $candidate[0] : trim( (string) $candidate );
+			if ( empty( $url ) ) { continue; }
+			$attachment_id = is_array( $candidate ) ? (int) $candidate[1] : (int) attachment_url_to_postid( $url );
+			$image = array( 'url' => $url, 'width' => '', 'height' => '', 'alt' => '' );
+			if ( $attachment_id ) {
+				$src = wp_get_attachment_image_src( $attachment_id, 'full' );
+				// A filtered featured image may be another file: its size would be wrong.
+				if ( $src && $src[0] === $url ) {
+					$image['width'] = (string) $src[1];
+					$image['height'] = (string) $src[2];
+				}
+				$image['alt'] = trim( (string) get_post_meta( $attachment_id, '_wp_attachment_image_alt', true ) );
+			}
+			return $image;
+		}
+		return null;
 	}
 
 	function render_canonical() {
@@ -1018,7 +1080,7 @@ class Meow_MWSEO_Core
 		$post_url = get_permalink( $post->ID );
 		if ( !$post_url ) {
 			$this->log( "⚠️ Live Content: Could not find an URL to load for post {$post->ID}" );
-			return $strip_html ? wp_strip_all_tags( $post->post_content ) : $post->post_content;
+			return $strip_html ? $this->html_to_text( $post->post_content ) : $post->post_content;
 		}
 
 		$response = wp_remote_get( $post_url, [
@@ -1029,19 +1091,19 @@ class Meow_MWSEO_Core
 
 		if ( is_wp_error( $response ) ) {
 			$this->log( "⚠️ Live Content: HTTP request failed for {$post_url}. Error: " . $response->get_error_message() );
-			return $strip_html ? wp_strip_all_tags( $post->post_content ) : $post->post_content;
+			return $strip_html ? $this->html_to_text( $post->post_content ) : $post->post_content;
 		}
 
 		$status_code = wp_remote_retrieve_response_code( $response );
 		if ( $status_code !== 200 ) {
 			$this->log( "⚠️ Live Content: HTTP {$status_code} for {$post_url}" );
-			return $strip_html ? wp_strip_all_tags( $post->post_content ) : $post->post_content;
+			return $strip_html ? $this->html_to_text( $post->post_content ) : $post->post_content;
 		}
 
 		$html = wp_remote_retrieve_body( $response );
 		if ( empty( $html ) ) {
 			$this->log( "⚠️ Live Content: Empty response body for {$post_url}" );
-			return $strip_html ? wp_strip_all_tags( $post->post_content ) : $post->post_content;
+			return $strip_html ? $this->html_to_text( $post->post_content ) : $post->post_content;
 		}
 
 		// Extract main content area, unless the whole page should be analyzed.
@@ -1055,7 +1117,7 @@ class Meow_MWSEO_Core
 		}
 
 		if ( $strip_html ) {
-			$content = wp_strip_all_tags( $content );
+			$content = $this->html_to_text( $content );
 		}
 
 		return preg_replace( '/\s+/', ' ', trim( $content ) );
@@ -1070,16 +1132,43 @@ class Meow_MWSEO_Core
 		$html = preg_replace( '/<style\b[^>]*>.*?<\/style>/is', '', $html );
 		$html = preg_replace( '/<!--.*?-->/s', '', $html );
 
-		// Try common content selectors
-		$selectors = [
-			'/<article[^>]*>(.*?)<\/article>/is',
-			'/<main[^>]*>(.*?)<\/main>/is',
-			'/<div[^>]*class="[^"]*(?:entry-content|post-content|page-content|content-area)[^"]*"[^>]*>(.*?)<\/div>/is',
-		];
-
-		foreach ( $selectors as $pattern ) {
-			if ( preg_match( $pattern, $html, $m ) && strlen( wp_strip_all_tags( $m[1] ) ) > 100 ) {
-				return $m[1];
+		// Most precise container first, the longest within a level. Taking the first <article>
+		// picked a 33-word blog card on an Elementor homepage instead of the page (2026-12-02),
+		// and a regex cannot match a content <div> holding nested divs.
+		$dom = new DOMDocument();
+		$loaded = @$dom->loadHTML( '<?xml encoding="utf-8"?>' . $html, LIBXML_NOERROR | LIBXML_NOWARNING );
+		if ( $loaded ) {
+			$xpath = new DOMXPath( $dom );
+			$has_class = function ( $classes ) {
+				return '//*[' . implode( ' or ', array_map( function ( $class ) {
+					return "contains(concat(' ', normalize-space(@class), ' '), ' {$class} ')";
+				}, $classes ) ) . ']';
+			};
+			// Several <article>s mean a listing: one of them is never the page.
+			$articles = $xpath->query( '//article' );
+			$levels = [
+				"//*[@data-elementor-type='wp-page' or @data-elementor-type='wp-post' or @data-elementor-type='single-post' or @data-elementor-type='single-page']",
+				$has_class( [ 'entry-content', 'post-content', 'page-content' ] ),
+				$articles && $articles->length === 1 ? '//article' : null,
+				"//main | //*[@role='main'] | " . $has_class( [ 'content-area' ] ),
+			];
+			foreach ( array_filter( $levels ) as $query ) {
+				$best = null;
+				$best_length = 100;
+				foreach ( $xpath->query( $query ) ?: [] as $node ) {
+					$length = mb_strlen( trim( preg_replace( '/\s+/u', ' ', $node->textContent ) ) );
+					if ( $length > $best_length ) {
+						$best = $node;
+						$best_length = $length;
+					}
+				}
+				if ( $best ) {
+					$inner = '';
+					foreach ( $best->childNodes as $child ) {
+						$inner .= $dom->saveHTML( $child );
+					}
+					return $inner;
+				}
 			}
 		}
 
@@ -1094,6 +1183,13 @@ class Meow_MWSEO_Core
 		}
 
 		return $html;
+	}
+
+	// Tags stripped without a space glue paragraphs together ("end.Start"), and the grammar
+	// check then asked for spaces the published page already had (2026-12-02).
+	function html_to_text( $html ) {
+		$html = preg_replace( '/<(?:br|hr)\b[^>]*>|<\/(?:p|div|h[1-6]|li|ul|ol|dl|dt|dd|blockquote|section|article|header|footer|figure|figcaption|td|th|tr|table|pre|main|aside|nav)>/i', "$0\n", (string) $html );
+		return trim( wp_strip_all_tags( $html ) );
 	}
 
 	function check_images_alt_text( $post ) {
@@ -1309,6 +1405,9 @@ class Meow_MWSEO_Core
 		global $mwai;
 
 		$options['mwai_has_ai'] = !empty( $mwai ) && $mwai->hasAI();
+		// Installed, apart from usable: with AI Engine active but no AI provider yet, the admin
+		// told people to install AI Engine, and they reinstalled it for nothing.
+		$options['mwai_installed'] = !empty( $mwai );
 		$options['mwai_has_mcp'] = !empty( $mwai ) && $mwai->hasMCP();
 		// Legacy
 		$options['ai_engine_status'] = $options['mwai_has_ai'];
@@ -1391,6 +1490,8 @@ class Meow_MWSEO_Core
 			'social_networks' => false,
 			'social_networks_twitter' => '',
 			'social_networks_facebook_app_id' => '',
+			'social_networks_facebook_page' => '',
+			'social_networks_default_image' => '',
 			
 			// Google Cloud / API (shared: used by Speed & Vitals / PageSpeed Insights)
 			'google_api_key' => '',
@@ -1687,6 +1788,8 @@ class Meow_MWSEO_Core
 				}
 			}
 		}
+		// The static sitemap was rebuilt when the post was saved, before this list changed.
+		$this->generate_sitemap();
 	}
 
 	function update_option( $option, $value ) {
@@ -1933,10 +2036,73 @@ class Meow_MWSEO_Core
 			}
 		}
 
+		// Pages set to "No" in Yoast's "Allow search engines to show this page" stay hidden.
+		global $wpdb;
+		$noindexed = $wpdb->get_col( "SELECT post_id FROM {$wpdb->postmeta}
+			WHERE meta_key = '_yoast_wpseo_meta-robots-noindex' AND meta_value = '1'" );
+		if ( !empty( $noindexed ) ) {
+			$this->set_posts_noindex( $noindexed, true );
+		}
+
+		// Nofollow and the advanced robots (noarchive, nosnippet, noimageindex) go in _mwseo_robots.
+		$robots_rows = $wpdb->get_results( "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta}
+			WHERE meta_key IN ( '_yoast_wpseo_meta-robots-nofollow', '_yoast_wpseo_meta-robots-adv' )" );
+		$robots_by_post = [];
+		foreach ( $robots_rows as $row ) {
+			if ( $row->meta_key === '_yoast_wpseo_meta-robots-nofollow' ) {
+				if ( $row->meta_value === '1' ) $robots_by_post[ $row->post_id ][] = 'nofollow';
+				continue;
+			}
+			foreach ( array_map( 'trim', explode( ',', (string) $row->meta_value ) ) as $directive ) {
+				if ( in_array( $directive, [ 'noarchive', 'nosnippet', 'noimageindex' ], true ) ) {
+					$robots_by_post[ $row->post_id ][] = $directive;
+				}
+			}
+		}
+		foreach ( $robots_by_post as $post_id => $directives ) {
+			$current = array_filter( array_map( 'trim', explode( ',', (string) get_post_meta( $post_id, '_mwseo_robots', true ) ) ) );
+			update_post_meta( $post_id, '_mwseo_robots', implode( ',', array_unique( array_merge( $current, $directives ) ) ) );
+		}
+
+		// Custom social images (Facebook first, X as a fallback), unless one is already set here.
+		$image_rows = $wpdb->get_results( "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta}
+			WHERE meta_key IN ( '_yoast_wpseo_opengraph-image', '_yoast_wpseo_twitter-image' ) AND meta_value != ''
+			ORDER BY meta_key ASC" );
+		foreach ( $image_rows as $row ) {
+			if ( !get_post_meta( $row->post_id, '_mwseo_social_image', true ) ) {
+				update_post_meta( $row->post_id, '_mwseo_social_image', esc_url_raw( $row->meta_value ) );
+			}
+		}
+
 		return array(
 			'posts' => count( $posts ),
+			'terms' => $this->import_yoast_terms(),
 			'redirects' => 0,
 		);
+	}
+
+	// Yoast keeps term SEO in one option: wpseo_taxonomy_meta[ taxonomy ][ term_id ][ wpseo_title|wpseo_desc ].
+	function import_yoast_terms() {
+		$imported = 0;
+		foreach ( (array) get_option( 'wpseo_taxonomy_meta', [] ) as $taxonomy => $terms ) {
+			foreach ( (array) $terms as $term_id => $meta ) {
+				$term = get_term( (int) $term_id, $taxonomy );
+				if ( !$term instanceof WP_Term || !is_array( $meta ) ) continue;
+				$extra = [
+					'term_title'           => $term->name,
+					'term_description'     => wp_strip_all_tags( $term->description ),
+					'category_description' => wp_strip_all_tags( $term->description ),
+					'tag_description'      => wp_strip_all_tags( $term->description ),
+					'page'                 => '',
+				];
+				$title = $this->yoast_replace_vars( $meta['wpseo_title'] ?? '', null, null, $extra );
+				$desc = $this->yoast_replace_vars( $meta['wpseo_desc'] ?? '', null, null, $extra );
+				if ( $title !== '' ) update_term_meta( $term->term_id, '_mwseo_title', sanitize_text_field( $title ) );
+				if ( $desc !== '' ) update_term_meta( $term->term_id, '_mwseo_description', sanitize_textarea_field( $desc ) );
+				if ( $title !== '' || $desc !== '' ) $imported++;
+			}
+		}
+		return $imported;
 	}
 
 	/**
@@ -1954,34 +2120,40 @@ class Meow_MWSEO_Core
 		$yoast_titles = get_option( 'wpseo_titles', [] );
 		$sep = $sep ?? ( $seps[ $yoast_titles['separator'] ?? 'sc-dash' ] ?? '-' );
 
-		$primary_cat = '';
-		$cat_id = (int) get_post_meta( $post->ID, '_yoast_wpseo_primary_category', true );
-		$cats = get_the_category( $post->ID );
-		if ( $cat_id && ( $term = get_term( $cat_id ) ) && !is_wp_error( $term ) ) $primary_cat = $term->name;
-		else if ( !empty( $cats ) ) $primary_cat = $cats[0]->name;
-		$excerpt = has_excerpt( $post ) ? $post->post_excerpt : wp_trim_words( wp_strip_all_tags( strip_shortcodes( $post->post_content ) ), 30, '' );
-
 		$vars = [
-			'title'            => $post->post_title,
 			'sitename'         => get_bloginfo( 'name' ),
 			'sitedesc'         => get_bloginfo( 'description' ),
 			'sep'              => $sep,
-			'excerpt'          => $excerpt,
-			'excerpt_only'     => $post->post_excerpt,
-			'primary_category' => $primary_cat,
-			'category'         => implode( ', ', wp_list_pluck( $cats ?: [], 'name' ) ),
-			'tag'              => implode( ', ', wp_list_pluck( get_the_tags( $post->ID ) ?: [], 'name' ) ),
-			'date'             => get_the_date( '', $post ),
-			'modified'         => get_the_modified_date( '', $post ),
-			'name'             => get_the_author_meta( 'display_name', $post->post_author ),
-			'id'               => $post->ID,
-			'parent_title'     => $post->post_parent ? get_the_title( $post->post_parent ) : '',
-			'focuskw'          => get_post_meta( $post->ID, '_yoast_wpseo_focuskw', true ),
 			'currentyear'      => date_i18n( 'Y' ),
 			'currentmonth'     => date_i18n( 'F' ),
 			'currentday'       => date_i18n( 'j' ),
 			'currentdate'      => date_i18n( get_option( 'date_format' ) ),
-		] + $extra;
+		];
+		// No post for term templates: their variables come in $extra.
+		if ( $post instanceof WP_Post ) {
+			$primary_cat = '';
+			$cat_id = (int) get_post_meta( $post->ID, '_yoast_wpseo_primary_category', true );
+			$cats = get_the_category( $post->ID );
+			if ( $cat_id && ( $term = get_term( $cat_id ) ) && !is_wp_error( $term ) ) $primary_cat = $term->name;
+			else if ( !empty( $cats ) ) $primary_cat = $cats[0]->name;
+			$excerpt = has_excerpt( $post ) ? $post->post_excerpt : wp_trim_words( wp_strip_all_tags( strip_shortcodes( $post->post_content ) ), 30, '' );
+
+			$vars += [
+				'title'            => $post->post_title,
+				'excerpt'          => $excerpt,
+				'excerpt_only'     => $post->post_excerpt,
+				'primary_category' => $primary_cat,
+				'category'         => implode( ', ', wp_list_pluck( $cats ?: [], 'name' ) ),
+				'tag'              => implode( ', ', wp_list_pluck( get_the_tags( $post->ID ) ?: [], 'name' ) ),
+				'date'             => get_the_date( '', $post ),
+				'modified'         => get_the_modified_date( '', $post ),
+				'name'             => get_the_author_meta( 'display_name', $post->post_author ),
+				'id'               => $post->ID,
+				'parent_title'     => $post->post_parent ? get_the_title( $post->post_parent ) : '',
+				'focuskw'          => get_post_meta( $post->ID, '_yoast_wpseo_focuskw', true ),
+			];
+		}
+		$vars = $extra + $vars;
 		$text = preg_replace_callback( '/%%([a-z0-9_]+)%%/i', function( $m ) use ( $vars ) {
 			$key = strtolower( $m[1] );
 			return isset( $vars[ $key ] ) ? (string) $vars[ $key ] : '';
@@ -1993,6 +2165,73 @@ class Meow_MWSEO_Core
 		$text = preg_replace( '/(\s*' . $q . '\s*){2,}/u', ' ' . $sep . ' ', $text );
 		$text = preg_replace( '/^(\s*' . $q . '\s*)+|(\s*' . $q . '\s*)+$/u', '', $text );
 		return trim( $text );
+	}
+
+	// SEOPress uses the same %%var%% templates as Yoast, with its own separator and a few renamed vars.
+	function seopress_replace_vars( $text, $post ) {
+		$titles = get_option( 'seopress_titles', [] );
+		$sep = !empty( $titles['seopress_titles_sep'] ) ? html_entity_decode( $titles['seopress_titles_sep'] ) : '-';
+		return $this->yoast_replace_vars( $text, $post, $sep, [
+			'post_title'         => $post->post_title,
+			'sitetitle'          => get_bloginfo( 'name' ),
+			'tagline'            => get_bloginfo( 'description' ),
+			'post_excerpt'       => $post->post_excerpt,
+			'post_category'      => implode( ', ', wp_list_pluck( get_the_category( $post->ID ) ?: [], 'name' ) ),
+			'post_tag'           => implode( ', ', wp_list_pluck( get_the_tags( $post->ID ) ?: [], 'name' ) ),
+			'post_date'          => get_the_date( '', $post ),
+			'post_modified_date' => get_the_modified_date( '', $post ),
+			'post_author'        => get_the_author_meta( 'display_name', $post->post_author ),
+			'target_keyword'     => get_post_meta( $post->ID, '_seopress_analysis_target_kw', true ),
+		] );
+	}
+
+	// When another SEO plugin publishes the tags, its title and description are what search
+	// engines see, so the analysis judges those: the per-post value, else the plugin's own
+	// template for that post type (a SEOPress user saw a 284-char excerpt scored instead of
+	// the 136-char description SEOPress published from its template, 2026-12-02).
+	function get_other_plugin_meta( $post, $field ) {
+		if ( !$post instanceof WP_Post || $this->should_render_frontend_meta() ) {
+			return '';
+		}
+		$desc = $field === 'description';
+		$type = $post->post_type;
+		if ( defined( 'SEOPRESS_VERSION' ) ) {
+			$value = get_post_meta( $post->ID, $desc ? '_seopress_titles_desc' : '_seopress_titles_title', true );
+			if ( empty( $value ) ) {
+				$titles = get_option( 'seopress_titles', [] );
+				$value = $titles['seopress_titles_single_titles'][ $type ][ $desc ? 'description' : 'title' ] ?? '';
+			}
+			return $this->seopress_replace_vars( $value, $post );
+		}
+		if ( defined( 'WPSEO_VERSION' ) ) {
+			$value = get_post_meta( $post->ID, $desc ? '_yoast_wpseo_metadesc' : '_yoast_wpseo_title', true );
+			if ( empty( $value ) ) {
+				$titles = get_option( 'wpseo_titles', [] );
+				$value = $titles[ ( $desc ? 'metadesc-' : 'title-' ) . $type ] ?? '';
+			}
+			return $this->yoast_replace_vars( $value, $post );
+		}
+		if ( class_exists( 'RankMath' ) ) {
+			$value = (string) get_post_meta( $post->ID, $desc ? 'rank_math_description' : 'rank_math_title', true );
+			// Rank Math's %variables% are not resolved here: no value beats a raw template.
+			return strpos( $value, '%' ) === false ? trim( $value ) : '';
+		}
+		return '';
+	}
+
+	// The title and description the analysis judges: what is published. When another SEO
+	// plugin publishes them, its values win over ours, which stay saved but are not live.
+	function get_analyzed_seo_title( $post ) {
+		$title = $this->get_other_plugin_meta( $post, 'title' );
+		return !empty( $title ) ? $title : get_post_meta( $post->ID, $this->meta_key_seo_title, true );
+	}
+
+	function get_analyzed_seo_excerpt( $post ) {
+		$excerpt = $this->get_other_plugin_meta( $post, 'description' );
+		if ( empty( $excerpt ) ) {
+			$excerpt = get_post_meta( $post->ID, $this->meta_key_seo_excerpt, true );
+		}
+		return !empty( $excerpt ) ? $excerpt : $post->post_excerpt;
 	}
 
 	function get_title_separator() {
@@ -2157,26 +2396,10 @@ class Meow_MWSEO_Core
 			),
 		) );
 
-		// SEOPress uses the same %%var%% templates as Yoast, with its own separator and a few renamed vars.
-		$titles = get_option( 'seopress_titles', [] );
-		$sep = !empty( $titles['seopress_titles_sep'] ) ? html_entity_decode( $titles['seopress_titles_sep'] ) : '-';
-
 		foreach ( $posts as $post ) {
 			$keywords = get_post_meta( $post->ID, '_seopress_analysis_target_kw', true );
-			$extra = [
-				'post_title'         => $post->post_title,
-				'sitetitle'          => get_bloginfo( 'name' ),
-				'tagline'            => get_bloginfo( 'description' ),
-				'post_excerpt'       => $post->post_excerpt,
-				'post_category'      => implode( ', ', wp_list_pluck( get_the_category( $post->ID ) ?: [], 'name' ) ),
-				'post_tag'           => implode( ', ', wp_list_pluck( get_the_tags( $post->ID ) ?: [], 'name' ) ),
-				'post_date'          => get_the_date( '', $post ),
-				'post_modified_date' => get_the_modified_date( '', $post ),
-				'post_author'        => get_the_author_meta( 'display_name', $post->post_author ),
-				'target_keyword'     => $keywords,
-			];
-			$title = $this->yoast_replace_vars( get_post_meta( $post->ID, '_seopress_titles_title', true ), $post, $sep, $extra );
-			$excerpt = $this->yoast_replace_vars( get_post_meta( $post->ID, '_seopress_titles_desc', true ), $post, $sep, $extra );
+			$title = $this->seopress_replace_vars( get_post_meta( $post->ID, '_seopress_titles_title', true ), $post );
+			$excerpt = $this->seopress_replace_vars( get_post_meta( $post->ID, '_seopress_titles_desc', true ), $post );
 
 			if ( !empty( $title ) ) {
 				update_post_meta( $post->ID, $this->meta_key_seo_title, $title );
@@ -2464,7 +2687,9 @@ class Meow_MWSEO_Core
 	#region Sitemap
 
 	function generate_sitemap() {
-		if ( !isset( $this->sitemap_module ) ) {
+		// Static files would shadow WordPress's own sitemap, so only in custom sitemap mode.
+		if ( !isset( $this->sitemap_module ) || !$this->get_option( 'disable_wp_sitemap', false )
+			|| !$this->get_option( 'sitemap_custom', false ) ) {
 			return false;
 		}
 
