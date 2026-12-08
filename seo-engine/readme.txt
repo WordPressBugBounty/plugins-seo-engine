@@ -4,7 +4,7 @@ Tags: seo, ai-seo, schema, sitemap, mcp
 Donate link: https://www.patreon.com/meowapps
 Requires at least: 6.0
 Tested up to: 7.1
-Stable tag: 1.0.6
+Stable tag: 1.0.7
 Requires PHP: 8.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -299,6 +299,15 @@ No. The Redirections & 404 module handles URL redirects (301, 302, 307, 308, 410
 Yes, and it is fully automatic. When you publish or update a post, SEO Engine instantly notifies Bing, Yandex, Naver and every IndexNow-compatible engine, so your content gets crawled right away instead of waiting. The verification key is generated and served for you; there is nothing to configure. Note that Google does not use IndexNow and keeps reading your sitemap instead.
 
 == Changelog ==
+
+= 1.0.7 (2026/12/08) =
+* Add: Schema: Organization on every page, ItemPage and actions for products, and FAQs from Details and Accordion blocks.
+* Add: Open Graph: missing product tags and the image type.
+* Add: SEO box in the classic editor for WooCommerce products.
+* Update: Breadcrumbs and schema settings are now carried over from Yoast as they were.
+* Update: Breadcrumbs: the Shop item now uses the Shop page itself, with its title and ID.
+* Update: WooCommerce: products output article:modified_time, the meta description tag starts with its name, and the Shop page uses its own SEO.
+* Fix: Pages listed by a Page List block are no longer flagged as orphaned.
 
 = 1.0.6 (2026/12/06) =
 * Add: AI Visibility: providers can now search the web before answering, and the pages they cite are recorded.

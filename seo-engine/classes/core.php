@@ -682,8 +682,15 @@ class Meow_MWSEO_Core
 			}
 		}
 		else if ( is_post_type_archive() ) {
-			$seo_description = $this->get_archive_seo( 'description' );
+			$shop_page_id = $this->get_shop_page_id();
+			$seo_description = $shop_page_id && !$ignore_custom ? trim( (string) get_post_meta( $shop_page_id, $this->meta_key_seo_excerpt, true ) ) : '';
+			if ( $seo_description === '' ) {
+				$seo_description = $this->get_archive_seo( 'description' );
+			}
 			$excerpt = $seo_description !== '' ? $seo_description : get_the_archive_description();
+			if ( trim( wp_strip_all_tags( (string) $excerpt ) ) === '' && $shop_page_id ) {
+				$excerpt = get_the_excerpt( $shop_page_id );
+			}
 		}
 		else if ( is_archive() ) {
 			$excerpt = get_the_archive_description();
@@ -701,6 +708,20 @@ class Meow_MWSEO_Core
 		$post_type = is_array( $post_type ) ? reset( $post_type ) : $post_type;
 		$archive_seo = (array) $this->get_option( 'archive_seo', [] );
 		return trim( (string) ( $archive_seo[$post_type][$field] ?? '' ) );
+	}
+
+	// Always built; its frontend hooks only run while Schema Markup is on.
+	function get_schema_module() {
+		return $this->schema_module;
+	}
+
+	// The WooCommerce Shop is a product archive, but its SEO title, description and image are set on the Shop page.
+	function get_shop_page_id() {
+		if ( !function_exists( 'is_shop' ) || !function_exists( 'wc_get_page_id' ) || !is_shop() ) {
+			return 0;
+		}
+		$page_id = (int) wc_get_page_id( 'shop' );
+		return $page_id > 0 ? $page_id : 0;
 	}
 
 	function build_title( $post, $title = "", $ignore_custom = false ) {
@@ -743,7 +764,11 @@ class Meow_MWSEO_Core
 			}
 		}
 		else if ( is_post_type_archive() ) {
-			$seo_title = $this->get_archive_seo( 'title' );
+			$shop_page_id = $this->get_shop_page_id();
+			$seo_title = $shop_page_id && !$ignore_custom ? trim( (string) get_post_meta( $shop_page_id, $this->meta_key_seo_title, true ) ) : '';
+			if ( $seo_title === '' ) {
+				$seo_title = $this->get_archive_seo( 'title' );
+			}
 			if ( $seo_title !== '' ) {
 				$override = true;
 				$title = $seo_title;
@@ -912,10 +937,15 @@ class Meow_MWSEO_Core
 	}
 
 	function render_description() {
-		global $post;
+		// A theme's own loop can leave another post in $post by wp_head: the queried one is the page.
+		$post = is_singular() ? get_queried_object() : ( $GLOBALS['post'] ?? null );
 		$excerpt = $this->build_excerpt( $post );
 		$excerpt = trim( strip_tags( $excerpt ) );
-		echo '<meta class="mwseo-meta" name="description" content="' . esc_html( $excerpt ) . '" />';
+		if ( $excerpt === '' ) {
+			return;
+		}
+		// name first: crawlers and audit tools often match '<meta name="description"' literally.
+		echo '<meta name="description" content="' . esc_attr( $excerpt ) . '" class="mwseo-meta" />';
 	}
 
 	/**
@@ -930,10 +960,12 @@ class Meow_MWSEO_Core
 			// Kept for sites hooked on it: it used to receive the featured image URL.
 			$featured = apply_filters( 'mwseo_featured_image', $thumbnail_id ? wp_get_attachment_image_url( $thumbnail_id, 'full' ) : '', $post->ID );
 			$candidates[] = $featured ? array( $featured, $thumbnail_id ) : '';
+			// Lazy: it parses the content and may query the database.
+			$candidates[] = function() use ( $post ) { return $this->get_first_content_image( $post ); };
 		}
-		else if ( is_home() && ( $page_for_posts = (int) get_option( 'page_for_posts' ) ) ) {
-			$candidates[] = get_post_meta( $page_for_posts, '_mwseo_social_image', true );
-			$thumbnail_id = (int) get_post_thumbnail_id( $page_for_posts );
+		else if ( ( $page_id = $this->get_shop_page_id() ) || ( is_home() && ( $page_id = (int) get_option( 'page_for_posts' ) ) ) ) {
+			$candidates[] = get_post_meta( $page_id, '_mwseo_social_image', true );
+			$thumbnail_id = (int) get_post_thumbnail_id( $page_id );
 			$candidates[] = $thumbnail_id ? array( wp_get_attachment_image_url( $thumbnail_id, 'full' ), $thumbnail_id ) : '';
 		}
 		if ( $term instanceof WP_Term ) {
@@ -943,6 +975,9 @@ class Meow_MWSEO_Core
 		$candidates[] = $this->get_option( 'social_networks_default_image', '' );
 
 		foreach ( $candidates as $candidate ) {
+			if ( $candidate instanceof Closure ) {
+				$candidate = $candidate();
+			}
 			$url = is_array( $candidate ) ? $candidate[0] : trim( (string) $candidate );
 			if ( empty( $url ) ) { continue; }
 			$attachment_id = is_array( $candidate ) ? (int) $candidate[1] : (int) attachment_url_to_postid( $url );
@@ -961,9 +996,76 @@ class Meow_MWSEO_Core
 		return null;
 	}
 
+	/**
+	 * The first image in the content, for posts without a featured image (page builders like
+	 * Beaver Builder also save their layout as HTML in post_content). Returns [ url, attachment ID ]
+	 * or ''. Images known to be under 200px are skipped: icons and logos make poor previews.
+	 */
+	function get_first_content_image( $post ) {
+		if ( !apply_filters( 'mwseo_social_image_from_content', true, $post ) ) {
+			return '';
+		}
+		$content = (string) $post->post_content;
+		if ( stripos( $content, '<img' ) === false || !preg_match_all( '/<img\b[^>]*>/i', $content, $matches ) ) {
+			return '';
+		}
+		foreach ( array_slice( $matches[0], 0, 10 ) as $tag ) {
+			$attributes = array();
+			if ( preg_match_all( '/\s([a-z-]+)\s*=\s*(["\'])(.*?)\2/is', $tag, $pairs, PREG_SET_ORDER ) ) {
+				foreach ( $pairs as $pair ) {
+					$attributes[ strtolower( $pair[1] ) ] = html_entity_decode( $pair[3], ENT_QUOTES );
+				}
+			}
+			// Shown under 200px: an icon or a logo, not a preview image.
+			$width = (int) ( $attributes['width'] ?? 0 );
+			$height = (int) ( $attributes['height'] ?? 0 );
+			if ( ( $width && $width < 200 ) || ( $height && $height < 200 ) ) {
+				continue;
+			}
+			$attachment_id = preg_match( '/\bwp-image-(\d+)\b/', $attributes['class'] ?? '', $m ) ? (int) $m[1] : 0;
+			$url = '';
+			// Lazy loaders put a placeholder in src and the real image in data-src.
+			foreach ( array( 'src', 'data-src', 'data-lazy-src' ) as $name ) {
+				$value = trim( $attributes[ $name ] ?? '' );
+				if ( $value !== '' && stripos( $value, 'data:' ) !== 0 ) {
+					$url = $value;
+					break;
+				}
+			}
+			if ( !$attachment_id ) {
+				if ( $url === '' || preg_match( '/\.svg(\?|$)/i', $url ) ) {
+					continue;
+				}
+				if ( strpos( $url, '//' ) === 0 ) {
+					$url = ( is_ssl() ? 'https:' : 'http:' ) . $url;
+				}
+				else if ( $url[0] === '/' ) {
+					$url = home_url( $url );
+				}
+				// Not wp_http_validate_url(): it resolves the host, too slow for a page view.
+				if ( !filter_var( $url, FILTER_VALIDATE_URL ) || !preg_match( '#^https?://#i', $url ) ) {
+					continue;
+				}
+				$attachment_id = (int) attachment_url_to_postid( preg_replace( '/-\d+x\d+(\.[a-z0-9]+)$/i', '$1', $url ) );
+			}
+			if ( $attachment_id && ( $src = wp_get_attachment_image_src( $attachment_id, 'full' ) ) ) {
+				if ( $src[1] && $src[2] && ( $src[1] < 200 || $src[2] < 200 ) ) {
+					continue;
+				}
+				return array( $src[0], $attachment_id );
+			}
+			if ( $url === '' || !preg_match( '#^https?://#i', $url ) ) {
+				continue;
+			}
+			return $url;
+		}
+		return '';
+	}
+
 	function render_canonical() {
 		global $post;
-		if ( ! $post instanceof WP_Post ) {
+		// On archives, $post is the first post of the list: its canonical isn't the archive's.
+		if ( !is_singular() || !$post instanceof WP_Post ) {
 			return;
 		}
 		$canonical = get_post_meta( $post->ID, '_mwseo_canonical', true );
@@ -1608,6 +1710,21 @@ class Meow_MWSEO_Core
 			'check_orphaned_content' => true,
 			'auto_schema_enabled' => false,
 			'breadcrumb_schema' => true,
+			// Organization in the schema graph (empty: the site name and logo are used).
+			'schema_org_name' => '',
+			'schema_org_legal_name' => '',
+			'schema_org_logo' => '',
+			'schema_org_description' => '',
+			'schema_org_email' => '',
+			'schema_org_telephone' => '',
+			'schema_org_founding_date' => '',
+			'schema_org_vat_id' => '',
+			'schema_org_tax_id' => '',
+			'schema_org_employees' => '',
+			'schema_org_same_as' => '',
+			'schema_return_window' => '',
+			'schema_return_countries' => '',
+			'schema_return_fees' => '',
 			'title_separator' => '|',
 
 			// Length Guidelines
@@ -1774,6 +1891,44 @@ class Meow_MWSEO_Core
 		$excluded = array_map( 'intval', (array) $this->get_option( 'sitemap_excluded_post_ids', [] ) );
 		if ( in_array( (int) $post_id, $excluded, true ) ) return true;
 		return strpos( (string) get_post_meta( $post_id, '_mwseo_robots', true ), 'noindex' ) !== false;
+	}
+
+	// A Page List block renders its links at view time, so they never appear in post_content and the
+	// orphan checks flagged every page it lists (allaviator.com, wp.org 12-07). Returns the published
+	// pages such blocks show: the subtree under their parentPageID, or every page when there is none.
+	function get_page_list_linked_ids() {
+		static $ids = null;
+		if ( $ids !== null ) return $ids;
+		global $wpdb;
+		$ids = [];
+		$contents = $wpdb->get_col( "SELECT post_content FROM {$wpdb->posts}
+			WHERE post_status = 'publish' AND post_content LIKE '%<!-- wp:page-list%'" );
+		$roots = [];
+		foreach ( (array) $contents as $content ) {
+			if ( !preg_match_all( '/<!--\s+wp:page-list(\s+\{.*?\})?\s+\/?-->/s', $content, $m ) ) continue;
+			foreach ( $m[1] as $json ) {
+				$attrs = $json ? json_decode( trim( $json ), true ) : null;
+				$roots[ !empty( $attrs['parentPageID'] ) ? (int) $attrs['parentPageID'] : 0 ] = true;
+			}
+		}
+		if ( empty( $roots ) ) return $ids;
+		$children = [];
+		$rows = $wpdb->get_results( "SELECT ID, post_parent FROM {$wpdb->posts}
+			WHERE post_type = 'page' AND post_status = 'publish'", ARRAY_A );
+		foreach ( (array) $rows as $r ) $children[ (int) $r['post_parent'] ][] = (int) $r['ID'];
+		$queue = array_keys( $roots );
+		$seen = [];
+		while ( $queue ) {
+			$parent = array_pop( $queue );
+			if ( empty( $children[ $parent ] ) ) continue;
+			foreach ( $children[ $parent ] as $id ) {
+				if ( isset( $seen[ $id ] ) ) continue;
+				$seen[ $id ] = true;
+				$queue[] = $id;
+			}
+		}
+		$ids = array_keys( $seen );
+		return $ids;
 	}
 
 	function set_posts_noindex( $post_ids, $noindex ) {
@@ -2074,11 +2229,56 @@ class Meow_MWSEO_Core
 			}
 		}
 
+		$this->import_yoast_organization();
+
 		return array(
 			'posts' => count( $posts ),
 			'terms' => $this->import_yoast_terms(),
 			'redirects' => 0,
 		);
+	}
+
+	// Yoast's Site Representation (wpseo_titles) and social profiles (wpseo_social), for the
+	// Organization in the schema. Fields already filled here are kept.
+	function import_yoast_organization() {
+		$titles = get_option( 'wpseo_titles' );
+		if ( !is_array( $titles ) || ( $titles['company_or_person'] ?? 'company' ) !== 'company' ) {
+			return;
+		}
+		$social = (array) get_option( 'wpseo_social', [] );
+		$same_as = array_merge(
+			[ $social['facebook_site'] ?? '' ],
+			array_values( (array) ( $social['other_social_urls'] ?? [] ) )
+		);
+		$twitter = trim( (string) ( $social['twitter_site'] ?? '' ) );
+		if ( $twitter !== '' ) {
+			$same_as[] = 'https://x.com/' . ltrim( $twitter, '@' );
+		}
+		$map = [
+			'schema_org_name' => $titles['company_name'] ?? '',
+			'schema_org_legal_name' => $titles['org-legal-name'] ?? '',
+			'schema_org_logo' => $titles['company_logo'] ?? '',
+			'schema_org_description' => $titles['org-description'] ?? '',
+			'schema_org_email' => $titles['org-email'] ?? '',
+			'schema_org_telephone' => $titles['org-phone'] ?? '',
+			'schema_org_founding_date' => $titles['org-founding-date'] ?? '',
+			'schema_org_vat_id' => $titles['org-vat-id'] ?? '',
+			'schema_org_tax_id' => $titles['org-tax-id'] ?? '',
+			'schema_org_employees' => $titles['org-number-employees'] ?? '',
+			'schema_org_same_as' => implode( "\n", array_filter( array_map( 'esc_url_raw', array_map( 'trim', $same_as ) ) ) ),
+		];
+		$options = $this->get_all_options();
+		$changed = false;
+		foreach ( $map as $key => $value ) {
+			$value = is_scalar( $value ) ? trim( (string) $value ) : '';
+			if ( $value !== '' && trim( (string) ( $options[ $key ] ?? '' ) ) === '' ) {
+				$options[ $key ] = in_array( $key, [ 'schema_org_description', 'schema_org_same_as' ], true ) ? sanitize_textarea_field( $value ) : sanitize_text_field( $value );
+				$changed = true;
+			}
+		}
+		if ( $changed ) {
+			$this->update_options( $options );
+		}
 	}
 
 	// Yoast keeps term SEO in one option: wpseo_taxonomy_meta[ taxonomy ][ term_id ][ wpseo_title|wpseo_desc ].

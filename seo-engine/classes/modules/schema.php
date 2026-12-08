@@ -1,7 +1,14 @@
 <?php
 
+/**
+ * JSON-LD as one @graph per page, like Yoast: Organization and WebSite on every page, the page
+ * itself (WebPage, CollectionPage), its main entity (Article, Product), BreadcrumbList and FAQ,
+ * all linked by @id so search engines and AI tools see one business behind the whole site.
+ */
 class Meow_MWSEO_Modules_Schema
 {
+	const FAQ_ATTRIBUTE = 'mwseoFaq';
+
 	private $core = null;
 	private $schema_enabled = false;
 
@@ -13,6 +20,8 @@ class Meow_MWSEO_Modules_Schema
 
 	public function init()
 	{
+		// Always: without the attribute registered, editing a post would drop its FAQ marks.
+		add_action( 'enqueue_block_editor_assets', array( $this, 'enqueue_editor_assets' ) );
 		$this->schema_enabled = $this->core->get_option( 'auto_schema_enabled', true );
 
 		if ( $this->schema_enabled ) {
@@ -24,250 +33,419 @@ class Meow_MWSEO_Modules_Schema
 		}
 	}
 
-	/**
-	 * Confirm that schema is present for scoring system
-	 */
+	public function enqueue_editor_assets()
+	{
+		$file = MWSEO_PATH . '/app/faq-blocks.js';
+		wp_enqueue_script( 'mwseo-faq-blocks', MWSEO_URL . 'app/faq-blocks.js',
+			array( 'wp-hooks', 'wp-compose', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n', 'wp-blocks' ),
+			// In the head: the attribute filter must exist before the editor registers the core blocks.
+			file_exists( $file ) ? filemtime( $file ) : MWSEO_VERSION, false );
+	}
+
 	public function confirm_schema_present( $has_schema, $post )
 	{
-		// If schema module is enabled and we have a valid post, we're generating schema
 		if ( $post && is_object( $post ) && isset( $post->ID ) ) {
 			return true;
 		}
 		return $has_schema;
 	}
 
-	/**
-	 * Inject JSON-LD schema markup into wp_head
-	 */
 	public function inject_schema_markup()
 	{
-		// Only run on singular posts
-		if ( !is_singular() ) {
-			return;
-		}
-
 		// Step back when another SEO plugin is handling the frontend output, so we don't
 		// emit a second JSON-LD block alongside theirs.
 		if ( !$this->core->should_render_frontend_meta() ) {
 			return;
 		}
-
-		global $post;
-		if ( !$post ) {
+		$graph = apply_filters( 'mwseo_schema_graph', $this->build_graph() );
+		$graph = array_values( array_filter( (array) $graph ) );
+		if ( empty( $graph ) ) {
 			return;
 		}
+		$schema = array( '@context' => 'https://schema.org', '@graph' => $graph );
+		echo '<script type="application/ld+json" class="mwseo-schema">' . "\n";
+		echo wp_json_encode( $schema, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_PRETTY_PRINT );
+		echo "\n" . '</script>' . "\n";
+	}
 
-		$schema = $this->generate_schema( $post );
-		if ( $schema ) {
-			echo '<script type="application/ld+json" class="mwseo-schema">' . "\n";
-			echo wp_json_encode( $schema, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_PRETTY_PRINT );
-			echo "\n" . '</script>' . "\n";
+	#region Graph
+
+	private function id( $fragment )
+	{
+		return home_url( '/' ) . '#' . $fragment;
+	}
+
+	// Filters receive a node, and older callbacks may add an @context: it has no place inside @graph.
+	private function filtered( $filter, $node, ...$args )
+	{
+		$node = apply_filters( $filter, $node, ...$args );
+		if ( is_array( $node ) ) {
+			unset( $node['@context'] );
 		}
+		return $node;
+	}
+
+	private function build_graph()
+	{
+		$graph = array();
+		$graph[] = $this->filtered( 'mwseo_schema_organization', $this->organization_node() );
+		$graph[] = $this->filtered( 'mwseo_schema_website', $this->website_node() );
+
+		$page = $this->current_page();
+		if ( !$page ) {
+			return $graph;
+		}
+		$page_id = $page['url'];
+		$breadcrumb = null;
+		if ( $this->core->get_option( 'breadcrumb_schema', true ) && $this->core->breadcrumbs_module ) {
+			$breadcrumb = $this->core->breadcrumbs_module->get_schema_node( $page['url'] . '#breadcrumb' );
+		}
+
+		$webpage = array(
+			'@type' => $page['type'],
+			'@id' => $page_id,
+			'url' => $page['url'],
+			'name' => $this->core->build_title( $page['post'] ),
+			'isPartOf' => array( '@id' => $this->id( 'website' ) ),
+			'inLanguage' => get_bloginfo( 'language' ),
+		);
+		$description = $this->core->build_excerpt( $page['post'] );
+		if ( $description !== '' ) {
+			$webpage['description'] = $description;
+		}
+		$image = $this->core->get_social_image( $page['post'], $page['term'] );
+		if ( $image ) {
+			$graph[] = $this->image_node( $page['url'] . '#primaryimage', $image['url'], $image['width'], $image['height'], $image['alt'] );
+			$webpage['primaryImageOfPage'] = array( '@id' => $page['url'] . '#primaryimage' );
+			$webpage['image'] = array( '@id' => $page['url'] . '#primaryimage' );
+		}
+		if ( $page['post'] ) {
+			$webpage['datePublished'] = get_post_time( 'c', true, $page['post'] );
+			$webpage['dateModified'] = get_post_modified_time( 'c', true, $page['post'] );
+		}
+		if ( is_front_page() ) {
+			$webpage['about'] = array( '@id' => $this->id( 'organization' ) );
+		}
+		$webpage['potentialAction'] = array( array( '@type' => 'ReadAction', 'target' => array( $page['url'] ) ) );
+		if ( $breadcrumb ) {
+			$webpage['breadcrumb'] = array( '@id' => $breadcrumb['@id'] );
+		}
+
+		$main = null;
+		if ( $page['post'] && is_singular() ) {
+			$post = $page['post'];
+			$questions = $this->get_faq_questions( $post );
+			if ( !empty( $questions ) ) {
+				$faq = $this->filtered( 'mwseo_schema_faq', array( '@type' => 'FAQPage', 'mainEntity' => $questions ), $post );
+				if ( !empty( $faq['mainEntity'] ) ) {
+					$webpage['@type'] = array( $webpage['@type'], 'FAQPage' );
+					$webpage['mainEntity'] = $faq['mainEntity'];
+				}
+			}
+			switch ( $this->get_schema_type( $post ) ) {
+				case 'Product':
+					$main = $this->product_node( $post, $page_id );
+					// The page of one product: Yoast and Google call it an ItemPage.
+					if ( $main && ( $main['@type'] ?? '' ) === 'Product' && $webpage['@type'] === 'WebPage' ) {
+						$webpage['@type'] = 'ItemPage';
+					}
+					break;
+				case 'Article':
+					$main = $this->article_node( $post, $page_id, $image ? $page['url'] . '#primaryimage' : null );
+					break;
+			}
+			$webpage = $this->filtered( 'mwseo_schema_webpage', $webpage, $post );
+		}
+
+		$graph[] = $webpage;
+		$graph[] = $main;
+		$graph[] = $breadcrumb;
+		return $graph;
 	}
 
 	/**
-	 * Generate schema markup for a post
-	 *
-	 * @param WP_Post $post The post object
-	 * @return array|null Schema array or null if not applicable
+	 * The page being shown: its URL, its type, and the post or term behind it.
+	 * Search results, 404 and author or date archives get no page node.
 	 */
-	private function generate_schema( $post )
+	private function current_page()
 	{
-		// Get schema type based on post type
+		$object = get_queried_object();
+		if ( is_singular() && $object instanceof WP_Post ) {
+			$canonical = get_post_meta( $object->ID, '_mwseo_canonical', true );
+			return array( 'type' => 'WebPage', 'url' => !empty( $canonical ) ? $canonical : get_permalink( $object ), 'post' => $object, 'term' => null );
+		}
+		if ( is_front_page() ) {
+			return array( 'type' => 'CollectionPage', 'url' => home_url( '/' ), 'post' => null, 'term' => null );
+		}
+		if ( is_home() && ( $page_for_posts = (int) get_option( 'page_for_posts' ) ) ) {
+			return array( 'type' => 'CollectionPage', 'url' => get_permalink( $page_for_posts ), 'post' => null, 'term' => null );
+		}
+		if ( ( is_category() || is_tag() || is_tax() ) && $object instanceof WP_Term ) {
+			$link = get_term_link( $object );
+			return is_wp_error( $link ) ? null : array( 'type' => 'CollectionPage', 'url' => $link, 'post' => null, 'term' => $object );
+		}
+		if ( is_post_type_archive() ) {
+			$post_type = get_query_var( 'post_type' );
+			$link = get_post_type_archive_link( is_array( $post_type ) ? reset( $post_type ) : $post_type );
+			return $link ? array( 'type' => 'CollectionPage', 'url' => $link, 'post' => null, 'term' => null ) : null;
+		}
+		return null;
+	}
+
+	private function get_schema_type( $post )
+	{
 		$schema_by_post_type = $this->core->get_option( 'schema_by_post_type', array(
 			'post' => 'Article',
 			'page' => 'WebPage',
 			'product' => 'Product',
 		) );
-
 		$post_type = get_post_type( $post );
-		$schema_type = isset( $schema_by_post_type[ $post_type ] ) ? $schema_by_post_type[ $post_type ] : 'Article';
+		return isset( $schema_by_post_type[ $post_type ] ) ? $schema_by_post_type[ $post_type ] : 'Article';
+	}
 
-		// Generate appropriate schema based on type
-		switch ( $schema_type ) {
-			case 'Product':
-				return $this->generate_product_schema( $post );
-			case 'WebPage':
-				return $this->generate_webpage_schema( $post );
-			case 'Article':
-			default:
-				return $this->generate_article_schema( $post );
+	private function image_node( $id, $url, $width = '', $height = '', $caption = '' )
+	{
+		$node = array( '@type' => 'ImageObject', '@id' => $id, 'url' => $url, 'contentUrl' => $url );
+		if ( $width && $height ) {
+			$node['width'] = (int) $width;
+			$node['height'] = (int) $height;
 		}
+		if ( $caption !== '' ) {
+			$node['caption'] = $caption;
+		}
+		return $node;
+	}
+
+	#endregion
+
+	#region Organization and WebSite
+
+	// The logo set in Schema settings, then the theme's custom logo, then the site icon.
+	private function get_logo()
+	{
+		$url = trim( (string) $this->core->get_option( 'schema_org_logo', '' ) );
+		$attachment_id = $url !== '' ? (int) attachment_url_to_postid( $url ) : (int) get_theme_mod( 'custom_logo' );
+		if ( $url === '' && $attachment_id ) {
+			$url = (string) wp_get_attachment_image_url( $attachment_id, 'full' );
+		}
+		if ( $url === '' ) {
+			$url = (string) get_site_icon_url( 512 );
+			$attachment_id = (int) get_option( 'site_icon' );
+		}
+		if ( $url === '' ) {
+			return null;
+		}
+		$src = $attachment_id ? wp_get_attachment_image_src( $attachment_id, 'full' ) : null;
+		return array( 'url' => $url, 'width' => $src ? $src[1] : '', 'height' => $src ? $src[2] : '' );
+	}
+
+	private function organization_node()
+	{
+		$name = trim( (string) $this->core->get_option( 'schema_org_name', '' ) );
+		$name = $name !== '' ? $name : wp_strip_all_tags( get_bloginfo( 'name' ) );
+		$node = array(
+			'@type' => 'Organization',
+			'@id' => $this->id( 'organization' ),
+			'name' => $name,
+			'url' => home_url( '/' ),
+		);
+		$fields = array(
+			'legalName' => 'schema_org_legal_name',
+			'description' => 'schema_org_description',
+			'email' => 'schema_org_email',
+			'telephone' => 'schema_org_telephone',
+			'foundingDate' => 'schema_org_founding_date',
+			'vatID' => 'schema_org_vat_id',
+			'taxID' => 'schema_org_tax_id',
+		);
+		foreach ( $fields as $property => $option ) {
+			$value = trim( (string) $this->core->get_option( $option, '' ) );
+			if ( $value !== '' ) {
+				$node[ $property ] = $value;
+			}
+		}
+		$logo = $this->get_logo();
+		if ( $logo ) {
+			$node['logo'] = $this->image_node( $this->id( 'logo' ), $logo['url'], $logo['width'], $logo['height'], $name );
+			$node['image'] = array( '@id' => $this->id( 'logo' ) );
+		}
+		$employees = trim( (string) $this->core->get_option( 'schema_org_employees', '' ) );
+		if ( $employees !== '' && is_numeric( $employees ) ) {
+			$node['numberOfEmployees'] = array( '@type' => 'QuantitativeValue', 'value' => (int) $employees );
+		}
+		$same_as = $this->get_same_as();
+		if ( !empty( $same_as ) ) {
+			$node['sameAs'] = $same_as;
+		}
+		$policy = $this->return_policy_node();
+		if ( $policy ) {
+			$node['hasMerchantReturnPolicy'] = $policy;
+		}
+		return $node;
+	}
+
+	// The profiles listed in Schema settings, plus the Facebook page and X account from Social Networks.
+	private function get_same_as()
+	{
+		$urls = preg_split( '/[\s,]+/', (string) $this->core->get_option( 'schema_org_same_as', '' ) );
+		$urls[] = (string) $this->core->get_option( 'social_networks_facebook_page', '' );
+		$twitter = ltrim( trim( (string) $this->core->get_option( 'social_networks_twitter', '' ) ), '@' );
+		if ( $twitter !== '' ) {
+			$urls[] = 'https://x.com/' . $twitter;
+		}
+		$same_as = array();
+		foreach ( $urls as $url ) {
+			$url = esc_url_raw( trim( $url ) );
+			if ( $url !== '' && preg_match( '#^https?://#i', $url ) && !in_array( untrailingslashit( $url ), array_map( 'untrailingslashit', $same_as ), true ) ) {
+				$same_as[] = $url;
+			}
+		}
+		return $same_as;
 	}
 
 	/**
-	 * Generate Article schema
+	 * Google reads the return policy from the Organization (or each offer). The window is a
+	 * number of days, "unlimited", or "none" for no returns. Countries are ISO codes.
 	 */
-	private function generate_article_schema( $post )
+	private function return_policy_node()
 	{
-		$schema = array(
-			'@context' => 'https://schema.org',
-			'@type' => 'Article',
-		);
-
-		// Headline (required)
-		$schema['headline'] = get_the_title( $post );
-
-		// Description
-		$excerpt = $this->core->build_excerpt( $post );
-		if ( !empty( $excerpt ) ) {
-			$schema['description'] = wp_strip_all_tags( $excerpt );
+		$window = trim( (string) $this->core->get_option( 'schema_return_window', '' ) );
+		$countries = array_values( array_filter( array_map( 'strtoupper', preg_split( '/[\s,]+/', (string) $this->core->get_option( 'schema_return_countries', '' ) ) ) ) );
+		if ( $window === '' || empty( $countries ) ) {
+			return null;
 		}
+		$policy = array(
+			'@type' => 'MerchantReturnPolicy',
+			'applicableCountry' => count( $countries ) === 1 ? $countries[0] : $countries,
+		);
+		if ( $window === 'none' ) {
+			$policy['returnPolicyCategory'] = 'https://schema.org/MerchantReturnNotPermitted';
+			return $policy;
+		}
+		if ( $window === 'unlimited' ) {
+			$policy['returnPolicyCategory'] = 'https://schema.org/MerchantReturnUnlimitedWindow';
+		}
+		else {
+			$policy['returnPolicyCategory'] = 'https://schema.org/MerchantReturnFiniteReturnWindow';
+			$policy['merchantReturnDays'] = max( 1, (int) $window );
+		}
+		$policy['returnMethod'] = 'https://schema.org/ReturnByMail';
+		$fees = $this->core->get_option( 'schema_return_fees', '' );
+		if ( $fees === 'free' ) {
+			$policy['returnFees'] = 'https://schema.org/FreeReturn';
+		}
+		else if ( $fees === 'customer' ) {
+			$policy['returnFees'] = 'https://schema.org/ReturnFeesCustomerResponsibility';
+		}
+		return $policy;
+	}
 
-		// DatePublished (required)
-		$schema['datePublished'] = get_the_date( 'c', $post );
+	private function website_node()
+	{
+		$node = array(
+			'@type' => 'WebSite',
+			'@id' => $this->id( 'website' ),
+			'url' => home_url( '/' ),
+			'name' => wp_strip_all_tags( get_bloginfo( 'name' ) ),
+			'publisher' => array( '@id' => $this->id( 'organization' ) ),
+			'potentialAction' => array(
+				'@type' => 'SearchAction',
+				'target' => array(
+					'@type' => 'EntryPoint',
+					'urlTemplate' => home_url( '/?s={search_term_string}' ),
+				),
+				'query-input' => 'required name=search_term_string',
+			),
+			'inLanguage' => get_bloginfo( 'language' ),
+		);
+		$description = wp_strip_all_tags( get_bloginfo( 'description' ) );
+		if ( $description !== '' ) {
+			$node['description'] = $description;
+		}
+		return $node;
+	}
 
-		// DateModified (required)
-		$schema['dateModified'] = get_the_modified_date( 'c', $post );
+	#endregion
 
-		// Author (required)
+	#region Main entities
+
+	private function article_node( $post, $page_id, $image_id )
+	{
+		$node = array(
+			'@type' => 'Article',
+			'@id' => $page_id . '#article',
+			'isPartOf' => array( '@id' => $page_id ),
+			'mainEntityOfPage' => array( '@id' => $page_id ),
+			'headline' => wp_strip_all_tags( get_the_title( $post ) ),
+			'datePublished' => get_post_time( 'c', true, $post ),
+			'dateModified' => get_post_modified_time( 'c', true, $post ),
+			'publisher' => array( '@id' => $this->id( 'organization' ) ),
+			'inLanguage' => get_bloginfo( 'language' ),
+		);
+		$excerpt = $this->core->build_excerpt( $post );
+		if ( $excerpt !== '' ) {
+			$node['description'] = $excerpt;
+		}
 		$author = get_the_author_meta( 'display_name', $post->post_author );
 		if ( !empty( $author ) ) {
-			$schema['author'] = array(
+			$node['author'] = array(
 				'@type' => 'Person',
 				'name' => $author,
-				'url' => get_author_posts_url( $post->post_author )
+				'url' => get_author_posts_url( $post->post_author ),
 			);
 		}
-
-		// Publisher (required for Article)
-		$site_name = get_bloginfo( 'name' );
-		$site_logo = get_site_icon_url();
-
-		$publisher = array(
-			'@type' => 'Organization',
-			'name' => $site_name,
-			'url' => home_url(),
-		);
-
-		if ( !empty( $site_logo ) ) {
-			$publisher['logo'] = array(
-				'@type' => 'ImageObject',
-				'url' => $site_logo,
-			);
-		}
-
-		$schema['publisher'] = $publisher;
-
-		// Image (recommended)
-		$featured_image_id = get_post_thumbnail_id( $post );
-		if ( $featured_image_id ) {
-			$image_url = get_the_post_thumbnail_url( $post, 'large' );
-			if ( $image_url ) {
-				$schema['image'] = $image_url;
-			}
-		}
-
-		// MainEntityOfPage
-		$schema['mainEntityOfPage'] = array(
-			'@type' => 'WebPage',
-			'@id' => get_permalink( $post ),
-		);
-
-		return apply_filters( 'mwseo_schema_article', $schema, $post );
-	}
-
-	/**
-	 * Generate WebPage schema
-	 */
-	private function generate_webpage_schema( $post )
-	{
-		$schema = array(
-			'@context' => 'https://schema.org',
-			'@type' => 'WebPage',
-		);
-
-		// Name (title)
-		$schema['name'] = get_the_title( $post );
-
-		// Description
-		$excerpt = $this->core->build_excerpt( $post );
-		if ( !empty( $excerpt ) ) {
-			$schema['description'] = wp_strip_all_tags( $excerpt );
-		}
-
-		// URL
-		$schema['url'] = get_permalink( $post );
-
-		// DatePublished
-		$schema['datePublished'] = get_the_date( 'c', $post );
-
-		// DateModified
-		$schema['dateModified'] = get_the_modified_date( 'c', $post );
-
-		// Image
-		$featured_image_id = get_post_thumbnail_id( $post );
-		if ( $featured_image_id ) {
-			$image_url = get_the_post_thumbnail_url( $post, 'large' );
-			if ( $image_url ) {
-				$schema['image'] = $image_url;
-			}
-		}
-
-		return apply_filters( 'mwseo_schema_webpage', $schema, $post );
-	}
-
-	/**
-	 * Generate Product schema (for WooCommerce or similar)
-	 */
-	private function generate_product_schema( $post )
-	{
-		// Check if WooCommerce is active and this is a product
-		if ( !function_exists( 'wc_get_product' ) ) {
-			return $this->generate_article_schema( $post );
-		}
-
-		$product = wc_get_product( $post->ID );
-		if ( !$product ) {
-			return $this->generate_article_schema( $post );
-		}
-
-		$schema = array(
-			'@context' => 'https://schema.org',
-			'@type' => 'Product',
-		);
-
-		// Name (required)
-		$schema['name'] = $product->get_name();
-
-		// Description
-		$description = $product->get_short_description();
-		if ( empty( $description ) ) {
-			$description = $product->get_description();
-		}
-		if ( !empty( $description ) ) {
-			$schema['description'] = wp_strip_all_tags( $description );
-		}
-
-		// Image
-		$image_id = $product->get_image_id();
 		if ( $image_id ) {
-			$image_url = wp_get_attachment_url( $image_id );
-			if ( $image_url ) {
-				$schema['image'] = $image_url;
-			}
+			$node['image'] = array( '@id' => $image_id );
 		}
+		return $this->filtered( 'mwseo_schema_article', $node, $post );
+	}
 
-		// SKU
+	private function product_node( $post, $page_id )
+	{
+		if ( !function_exists( 'wc_get_product' ) || !( $product = wc_get_product( $post->ID ) ) ) {
+			return $this->article_node( $post, $page_id, null );
+		}
+		$node = array(
+			'@type' => 'Product',
+			'@id' => $page_id . '#product',
+			'mainEntityOfPage' => array( '@id' => $page_id ),
+			'name' => wp_strip_all_tags( $product->get_name() ),
+			'url' => get_permalink( $post ),
+		);
+		$description = $this->core->build_excerpt( $post );
+		if ( $description === '' ) {
+			$description = $this->core->to_plain_text( $product->get_short_description() ?: $product->get_description() );
+		}
+		if ( $description !== '' ) {
+			$node['description'] = $description;
+		}
+		$image_id = $product->get_image_id();
+		if ( $image_id && ( $image_url = wp_get_attachment_url( $image_id ) ) ) {
+			$node['image'] = $image_url;
+		}
 		$sku = $product->get_sku();
 		if ( !empty( $sku ) ) {
-			$schema['sku'] = $sku;
+			$node['sku'] = $sku;
+		}
+		// WooCommerce 9.2+ has a GTIN, UPC, EAN or ISBN field on each product.
+		$gtin = method_exists( $product, 'get_global_unique_id' ) ? preg_replace( '/[^0-9]/', '', (string) $product->get_global_unique_id() ) : '';
+		if ( $gtin !== '' && in_array( strlen( $gtin ), array( 8, 12, 13, 14 ), true ) ) {
+			$node['gtin'] = $gtin;
+		}
+		$brands = taxonomy_exists( 'product_brand' ) ? get_the_terms( $post->ID, 'product_brand' ) : null;
+		if ( !empty( $brands ) && !is_wp_error( $brands ) ) {
+			$node['brand'] = array( '@type' => 'Brand', 'name' => $brands[0]->name );
 		}
 
-		// Offers (required for Product)
-		$schema['offers'] = array(
-			'@type' => 'Offer',
-			'url' => get_permalink( $post ),
-			'priceCurrency' => get_woocommerce_currency(),
-			'price' => $product->get_price(),
-			'availability' => $product->is_in_stock() ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
-		);
+		$node['offers'] = $this->product_offer( $product, $post );
+		if ( $product->is_purchasable() && $product->is_in_stock() ) {
+			$node['potentialAction'] = array( '@type' => 'BuyAction', 'target' => get_permalink( $post ) );
+		}
 
-		// AggregateRating (required by Google for review snippets)
 		$average_rating = $product->get_average_rating();
 		$review_count = $product->get_review_count();
 		if ( $average_rating > 0 && $review_count > 0 ) {
-			$schema['aggregateRating'] = array(
+			$node['aggregateRating'] = array(
 				'@type' => 'AggregateRating',
 				'ratingValue' => floatval( $average_rating ),
 				'reviewCount' => intval( $review_count ),
@@ -275,15 +453,204 @@ class Meow_MWSEO_Modules_Schema
 				'worstRating' => 1,
 			);
 		}
-
-		// Reviews (required by Google for review snippets)
 		$reviews = $this->get_product_reviews( $post->ID );
 		if ( !empty( $reviews ) ) {
-			$schema['review'] = $reviews;
+			$node['review'] = $reviews;
 		}
-
-		return apply_filters( 'mwseo_schema_product', $schema, $post, $product );
+		return $this->filtered( 'mwseo_schema_product', $node, $post, $product );
 	}
+
+	private function product_offer( $product, $post )
+	{
+		$currency = get_woocommerce_currency();
+		$offer = array(
+			'@type' => 'Offer',
+			'url' => get_permalink( $post ),
+			'priceCurrency' => $currency,
+			'availability' => $product->is_in_stock() ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+			'seller' => array( '@id' => $this->id( 'organization' ) ),
+		);
+		$decimals = wc_get_price_decimals();
+		if ( $product->is_type( 'variable' ) ) {
+			$low = $product->get_variation_price( 'min' );
+			$high = $product->get_variation_price( 'max' );
+			if ( $low !== '' && $low !== $high ) {
+				$offer['@type'] = 'AggregateOffer';
+				$offer['lowPrice'] = wc_format_decimal( $low, $decimals );
+				$offer['highPrice'] = wc_format_decimal( $high, $decimals );
+				$offer['offerCount'] = count( $product->get_visible_children() );
+				return $offer;
+			}
+		}
+		$price = $product->get_price();
+		if ( $price !== '' ) {
+			$price = wc_format_decimal( $price, $decimals );
+			$offer['price'] = $price;
+			$offer['priceSpecification'] = array(
+				'@type' => 'UnitPriceSpecification',
+				'price' => $price,
+				'priceCurrency' => $currency,
+				'valueAddedTaxIncluded' => wc_prices_include_tax(),
+			);
+			if ( $product->is_on_sale() && ( $sale_end = $product->get_date_on_sale_to() ) ) {
+				$offer['priceValidUntil'] = $sale_end->date( 'Y-m-d' );
+			}
+		}
+		return $offer;
+	}
+
+	#endregion
+
+	#region FAQ
+
+	/**
+	 * Questions from FAQ blocks: Yoast's and Rank Math's (which keep displaying without their
+	 * plugin), and core Details or Accordion blocks marked "Use as FAQ" in the editor.
+	 */
+	public function get_faq_questions( $post )
+	{
+		$content = (string) $post->post_content;
+		if ( strpos( $content, 'faq-block' ) === false && strpos( $content, '"' . self::FAQ_ATTRIBUTE . '":true' ) === false ) {
+			return array();
+		}
+		$questions = array();
+		$this->collect_faq_questions( parse_blocks( $content ), $questions, false );
+		return $questions;
+	}
+
+	private function collect_faq_questions( $blocks, &$questions, $in_faq_accordion )
+	{
+		foreach ( $blocks as $block ) {
+			$name = $block['blockName'] ?? '';
+			$attrs = $block['attrs'] ?? array();
+			if ( $name === 'yoast/faq-block' || $name === 'rank-math/faq-block' ) {
+				foreach ( (array) ( $attrs['questions'] ?? array() ) as $item ) {
+					if ( $name === 'yoast/faq-block' ) {
+						$this->add_question( $questions, $item['jsonQuestion'] ?? '', $item['jsonAnswer'] ?? '' );
+					}
+					else if ( !isset( $item['visible'] ) || $item['visible'] ) {
+						$this->add_question( $questions, $item['title'] ?? '', $item['content'] ?? '' );
+					}
+				}
+				continue;
+			}
+			if ( $name === 'core/details' && !empty( $attrs[ self::FAQ_ATTRIBUTE ] ) ) {
+				$summary = preg_match( '#<summary[^>]*>(.*?)</summary>#is', $block['innerHTML'] ?? '', $m ) ? $m[1] : '';
+				$this->add_question( $questions, $summary, $this->render_inner( $block ) );
+				continue;
+			}
+			if ( $name === 'core/accordion-item' && $in_faq_accordion ) {
+				$title = '';
+				$answer = '';
+				foreach ( $block['innerBlocks'] as $inner ) {
+					if ( $inner['blockName'] === 'core/accordion-heading' ) {
+						$title = preg_match( '#wp-block-accordion-heading__toggle-title[^>]*>(.*?)</span>#is', $inner['innerHTML'] ?? '', $m ) ? $m[1] : '';
+					}
+					else if ( $inner['blockName'] === 'core/accordion-panel' ) {
+						$answer = $this->render_inner( $inner );
+					}
+				}
+				$this->add_question( $questions, $title, $answer );
+				continue;
+			}
+			if ( !empty( $block['innerBlocks'] ) ) {
+				$faq_accordion = $in_faq_accordion || ( $name === 'core/accordion' && !empty( $attrs[ self::FAQ_ATTRIBUTE ] ) );
+				$this->collect_faq_questions( $block['innerBlocks'], $questions, $faq_accordion );
+			}
+		}
+	}
+
+	private function render_inner( $block )
+	{
+		$html = '';
+		foreach ( $block['innerBlocks'] ?? array() as $inner ) {
+			$html .= render_block( $inner );
+		}
+		return $html;
+	}
+
+	#region Yoast FAQ converter
+
+	private function yoast_faq_post_ids( $limit = 0 )
+	{
+		global $wpdb;
+		$sql = "SELECT ID FROM {$wpdb->posts} WHERE post_type NOT IN ( 'revision', 'customize_changeset' )
+			AND post_status NOT IN ( 'trash', 'auto-draft', 'inherit' ) AND post_content LIKE %s ORDER BY ID";
+		if ( $limit ) {
+			$sql .= ' LIMIT ' . (int) $limit;
+		}
+		return array_map( 'intval', $wpdb->get_col( $wpdb->prepare( $sql, '%' . $wpdb->esc_like( '<!-- wp:yoast/faq-block' ) . '%' ) ) );
+	}
+
+	public function count_yoast_faq_posts()
+	{
+		return count( $this->yoast_faq_post_ids() );
+	}
+
+	/**
+	 * Rewrites Yoast FAQ blocks as core Details blocks marked "Use as FAQ": same questions and
+	 * answers, still FAQPage in the schema, and editable without Yoast. Saved as a normal update,
+	 * so the previous version stays in the revisions.
+	 */
+	public function convert_yoast_faq_posts( $limit = 20 )
+	{
+		$converted = 0;
+		foreach ( $this->yoast_faq_post_ids( $limit ) as $post_id ) {
+			$content = (string) get_post_field( 'post_content', $post_id, 'raw' );
+			$new_content = preg_replace_callback( '#<!-- wp:yoast/faq-block (\{.*?\}) -->.*?<!-- /wp:yoast/faq-block -->#s', function( $m ) {
+				$attrs = json_decode( $m[1], true );
+				$blocks = '';
+				foreach ( (array) ( $attrs['questions'] ?? array() ) as $item ) {
+					$question = trim( (string) ( $item['jsonQuestion'] ?? '' ) );
+					$answer = trim( (string) ( $item['jsonAnswer'] ?? '' ) );
+					if ( $question === '' ) {
+						continue;
+					}
+					$blocks .= serialize_block( array(
+						'blockName' => 'core/details',
+						'attrs' => array( self::FAQ_ATTRIBUTE => true ),
+						'innerBlocks' => array( array(
+							'blockName' => 'core/paragraph',
+							'attrs' => array(),
+							'innerBlocks' => array(),
+							'innerHTML' => '<p>' . $answer . '</p>',
+							'innerContent' => array( '<p>' . $answer . '</p>' ),
+						) ),
+						'innerHTML' => '<details class="wp-block-details"><summary>' . $question . '</summary></details>',
+						'innerContent' => array( '<details class="wp-block-details"><summary>' . $question . '</summary>', null, '</details>' ),
+					) ) . "\n\n";
+				}
+				return trim( $blocks );
+			}, $content );
+			if ( $new_content !== null && $new_content !== $content ) {
+				$result = wp_update_post( wp_slash( array( 'ID' => $post_id, 'post_content' => $new_content ) ), true );
+				if ( !is_wp_error( $result ) ) {
+					$converted++;
+				}
+			}
+		}
+		return array( 'converted' => $converted, 'remaining' => $this->count_yoast_faq_posts() );
+	}
+
+	#endregion
+
+	// Google accepts a few tags in answers: links, lists, paragraphs and emphasis.
+	private function add_question( &$questions, $question, $answer )
+	{
+		$question = trim( html_entity_decode( wp_strip_all_tags( (string) $question ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+		$allowed = array( 'a' => array( 'href' => true ), 'br' => array(), 'p' => array(), 'strong' => array(), 'b' => array(), 'em' => array(), 'i' => array(), 'ul' => array(), 'ol' => array(), 'li' => array(), 'h2' => array(), 'h3' => array(), 'h4' => array(), 'h5' => array(), 'h6' => array(), 'div' => array() );
+		$answer = trim( preg_replace( '/\s+/', ' ', wp_kses( (string) $answer, $allowed ) ) );
+		if ( $question === '' || $answer === '' ) {
+			return;
+		}
+		$questions[] = array(
+			'@type' => 'Question',
+			'name' => $question,
+			'acceptedAnswer' => array( '@type' => 'Answer', 'text' => $answer ),
+		);
+	}
+
+	#endregion
 
 	private function get_product_reviews( $product_id, $limit = 10 )
 	{

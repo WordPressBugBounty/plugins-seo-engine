@@ -2166,6 +2166,7 @@ class Meow_MWSEO_MCP {
           $candidates = get_posts( $query_args );
           $orphans = [];
           $scanned = 0;
+          $page_list_ids = $this->core->get_page_list_linked_ids();
 
           global $wpdb;
           foreach ( $candidates as $candidate ) {
@@ -2183,6 +2184,7 @@ class Meow_MWSEO_MCP {
             // mentions vs. real links, which means we may miss some orphans
             // (false negatives) — the safer error direction than false positives.
             if ( empty( $candidate->post_name ) ) continue;
+            if ( in_array( (int) $candidate->ID, $page_list_ids, true ) ) continue;
             $like_slug = '%' . $wpdb->esc_like( '/' . $candidate->post_name . '/' ) . '%';
             $inbound = (int) $wpdb->get_var( $wpdb->prepare(
               "SELECT COUNT(*) FROM {$wpdb->posts}

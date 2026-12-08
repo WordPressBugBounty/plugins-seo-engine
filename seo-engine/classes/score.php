@@ -1979,6 +1979,10 @@ class Meow_MWSEO_Score {
 			return $cache[$post->ID];
 		}
 
+		if ( in_array( (int) $post->ID, $this->core->get_page_list_linked_ids(), true ) ) {
+			return $cache[$post->ID] = false;
+		}
+
 		$permalink = get_permalink( $post->ID );
 		$patterns = [ $permalink ];
 

@@ -126,16 +126,36 @@ class Meow_MWSEO_Admin extends MeowKit_MWSEO_Admin {
 			array( 'og:site_name', get_bloginfo( 'name' ) ),
 		);
 
-		if ( $type === 'article' ) {
+		if ( $type === 'article' || is_front_page() ) {
 			$tags[] = array( 'article:publisher', $this->core->get_option( 'social_networks_facebook_page', '' ) );
+		}
+		if ( $type === 'article' ) {
 			$tags[] = array( 'article:published_time', get_post_time( 'c', true, $post ) );
+		}
+		// Yoast printed it on products too: Facebook uses it to refresh a shared card.
+		if ( $type === 'article' || $type === 'product' ) {
 			$tags[] = array( 'article:modified_time', get_post_modified_time( 'c', true, $post ) );
 		}
 		else if ( $type === 'product' && function_exists( 'wc_get_product' ) ) {
 			$product = wc_get_product( $post->ID );
-			if ( $product && $product->get_price() !== '' ) {
-				$tags[] = array( 'product:price:amount', wc_format_decimal( $product->get_price(), wc_get_price_decimals() ) );
-				$tags[] = array( 'product:price:currency', get_woocommerce_currency() );
+			if ( $product ) {
+				if ( $product->get_price() !== '' ) {
+					$tags[] = array( 'product:price:amount', wc_format_decimal( $product->get_price(), wc_get_price_decimals() ) );
+					$tags[] = array( 'product:price:currency', get_woocommerce_currency() );
+				}
+				// Facebook reads product:availability, Pinterest og:availability: each has its own words.
+				$status = $product->get_stock_status();
+				$availability = array(
+					'instock' => array( 'in stock', 'instock' ),
+					'outofstock' => array( 'out of stock', 'out of stock' ),
+					'onbackorder' => array( 'available for order', 'backorder' ),
+				);
+				if ( isset( $availability[ $status ] ) ) {
+					$tags[] = array( 'product:availability', $availability[ $status ][0] );
+					$tags[] = array( 'og:availability', $availability[ $status ][1] );
+				}
+				$tags[] = array( 'product:condition', 'new' );
+				$tags[] = array( 'product:retailer_item_id', $product->get_sku() );
 			}
 		}
 
@@ -144,6 +164,8 @@ class Meow_MWSEO_Admin extends MeowKit_MWSEO_Admin {
 			$tags[] = array( 'og:image:width', $image['width'] );
 			$tags[] = array( 'og:image:height', $image['height'] );
 			$tags[] = array( 'og:image:alt', $image['alt'] );
+			$filetype = wp_check_filetype( (string) wp_parse_url( $image['url'], PHP_URL_PATH ) );
+			$tags[] = array( 'og:image:type', $filetype['type'] ? $filetype['type'] : '' );
 		}
 
 		$tags[] = array( 'twitter:card', $image ? 'summary_large_image' : 'summary' );

@@ -582,6 +582,19 @@ class Meow_MWSEO_Rest
 
 			#endregion
 
+			#region REST Schema
+			register_rest_route( $this->namespace, '/schema/yoast_faq', array(
+				'methods' => 'GET',
+				'permission_callback' => array( $this->core, 'can_access_settings' ),
+				'callback' => array( $this, 'rest_schema_yoast_faq_count' )
+			) );
+			register_rest_route( $this->namespace, '/schema/yoast_faq/convert', array(
+				'methods' => 'POST',
+				'permission_callback' => array( $this->core, 'can_access_settings' ),
+				'callback' => array( $this, 'rest_schema_yoast_faq_convert' )
+			) );
+			#endregion
+
 			#region REST Redirects + 404
 			register_rest_route( $this->namespace, '/redirects/list', array(
 				'methods' => 'POST',
@@ -982,13 +995,14 @@ class Meow_MWSEO_Rest
 		} while ( count( (array) $rows ) === 500 );
 
 		$front_id = (int) get_option( 'page_on_front' );
+		$in_page_list = array_flip( $this->core->get_page_list_linked_ids() );
 		$orphans = [];
 		foreach ( array_chunk( $candidate_ids, 5000 ) as $chunk ) {
 			$in = implode( ',', array_map( 'intval', $chunk ) );
 			$rows = $wpdb->get_results( "SELECT ID, post_name FROM {$wpdb->posts} WHERE ID IN ($in)", ARRAY_A );
 			foreach ( (array) $rows as $r ) {
 				$pid = (int) $r['ID'];
-				if ( $pid === $front_id ) continue; // Linked as the bare home URL.
+				if ( $pid === $front_id || isset( $in_page_list[ $pid ] ) ) continue; // Home URL, or listed by a Page List block.
 				$slug = strtolower( urldecode( $r['post_name'] ) );
 				$by_slug = $slug !== '' && isset( $linked[ $slug ] ) ? $linked[ $slug ] : null;
 				$by_id = isset( $linked[ '#' . $pid ] ) ? $linked[ '#' . $pid ] : null;
@@ -3148,6 +3162,15 @@ class Meow_MWSEO_Rest
 			return null;
 		}
 		return $this->core->redirects_module;
+	}
+
+	function rest_schema_yoast_faq_count( $request ) {
+		return new WP_REST_Response( [ 'success' => true, 'data' => [ 'count' => $this->core->get_schema_module()->count_yoast_faq_posts() ] ], 200 );
+	}
+
+	function rest_schema_yoast_faq_convert( $request ) {
+		$result = $this->core->get_schema_module()->convert_yoast_faq_posts( 20 );
+		return new WP_REST_Response( [ 'success' => true, 'data' => $result ], 200 );
 	}
 
 	function rest_redirects_list( $request ) {
