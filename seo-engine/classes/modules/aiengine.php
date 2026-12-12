@@ -26,12 +26,34 @@ class Meow_MWSEO_Modules_AIEngine
 				'admin_url' => admin_url( 'admin.php?page=mwseo_settings' ),
 			),
 			'robots_url' => $robots_url,
-			'tiles' => array(
-				'ai_bot_visits' => $this->tile_ai_bot_visits(),
-				'ai_visibility' => $this->tile_ai_visibility(),
-				'top_ai_bots' => $this->tile_top_ai_bots(),
-			),
+			'tiles' => $this->get_tiles(),
 		);
+	}
+
+	// The tiles cost about 15 queries (7-day bot aggregates, AI Visibility overview), and
+	// AI Engine up to 3.9.9 applied this filter on every get_option(), so admins paid
+	// them many times per page (Query Monitor trace, 2026-12-12). Cached for 10 minutes,
+	// keyed on the settings that change the tiles and the admin's language, so turning
+	// tracking or AI Visibility on shows the new tile right away.
+	private function get_tiles() {
+		$key = 'mwseo_aiengine_tiles_' . md5( wp_json_encode( array(
+			$this->core->get_option( 'bots_track', false ),
+			$this->core->get_option( 'analytics', false ),
+			$this->core->get_option( 'ai_visibility', false ),
+			isset( $this->core->pro->ai_visibility ),
+			get_user_locale(),
+		) ) );
+		$tiles = get_transient( $key );
+		if ( is_array( $tiles ) ) {
+			return $tiles;
+		}
+		$tiles = array(
+			'ai_bot_visits' => $this->tile_ai_bot_visits(),
+			'ai_visibility' => $this->tile_ai_visibility(),
+			'top_ai_bots' => $this->tile_top_ai_bots(),
+		);
+		set_transient( $key, $tiles, 10 * MINUTE_IN_SECONDS );
+		return $tiles;
 	}
 
 	private function tile( $label, $args = array() ) {

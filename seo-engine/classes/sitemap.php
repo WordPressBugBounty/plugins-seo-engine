@@ -105,7 +105,8 @@ class Meow_MWSEO_Sitemap extends WP_Sitemaps_Provider
     $sitemaps = []; 
 
     // Remove the ones excluded by the user in the plugin options
-    $public_post_types = get_post_types( [ 'public' => true ], 'names' );
+    // Like WordPress's sitemap, viewable ones only: the others have no URL of their own.
+    $public_post_types = array_filter( get_post_types( [ 'public' => true ], 'names' ), 'is_post_type_viewable' );
     // Like WordPress's sitemap, no attachment pages: they are thin, or redirect to their post.
     unset( $public_post_types['attachment'] );
     foreach ( $excluded_post_types as $excluded_type ) {
@@ -295,6 +296,7 @@ private function create_sitemap_for_taxonomy( $taxonomy ) {
     $terms = get_terms( $this->core->apply_language_filter( [
         'taxonomy'   => $taxonomy,
         'hide_empty' => true,
+        'exclude'    => $this->core->get_noindexed_term_ids(),
     ], 'all' ) );
 
     if ( $wpml_lang ) {

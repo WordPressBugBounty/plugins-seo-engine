@@ -339,7 +339,8 @@ class Meow_MWSEO_Core
 	function get_post_types() {
 		// global $wpdb;
 		// $post_types = $wpdb->get_col( "SELECT DISTINCT post_type FROM $wpdb->posts" );
-		$post_types = get_post_types( array( 'public' => true ), 'names', 'and' );
+		// Viewable: a public type that is not publicly queryable has no URL of its own, so no SEO.
+		$post_types = array_filter( get_post_types( array( 'public' => true ), 'names', 'and' ), 'is_post_type_viewable' );
 		
 		// Exclude post types that don't need SEO
 		$excluded_types = array( 'revision', 'wp_global_styles', 'wp_navigation' );
@@ -891,6 +892,13 @@ class Meow_MWSEO_Core
 				return array_diff_key( $taxonomies, array_flip( $excluded_taxonomies ) );
 			} );
 		}
+		add_filter( 'wp_sitemaps_taxonomies_query_args', function( $args ) {
+			$noindexed = $this->get_noindexed_term_ids();
+			if ( !empty( $noindexed ) ) {
+				$args['exclude'] = array_merge( wp_parse_id_list( $args['exclude'] ?? [] ), $noindexed );
+			}
+			return $args;
+		} );
 		// Resolved when WordPress builds the sitemap, not here: WooCommerce and the filter are ready by then.
 		add_filter( 'wp_sitemaps_posts_query_args', function( $args ) {
 			$excluded_posts = $this->get_sitemap_excluded_post_ids();
@@ -950,7 +958,7 @@ class Meow_MWSEO_Core
 
 	/**
 	 * The image used when sharing: the post's own social image, its featured image, the term's
-	 * thumbnail (WooCommerce product categories), then the default image from the settings.
+	 * own social image, its thumbnail (WooCommerce product categories), then the default image from the settings.
 	 */
 	function get_social_image( $post, $term = null ) {
 		$candidates = array();
@@ -969,6 +977,7 @@ class Meow_MWSEO_Core
 			$candidates[] = $thumbnail_id ? array( wp_get_attachment_image_url( $thumbnail_id, 'full' ), $thumbnail_id ) : '';
 		}
 		if ( $term instanceof WP_Term ) {
+			$candidates[] = get_term_meta( $term->term_id, '_mwseo_social_image', true );
 			$thumbnail_id = (int) get_term_meta( $term->term_id, 'thumbnail_id', true );
 			$candidates[] = $thumbnail_id ? array( wp_get_attachment_image_url( $thumbnail_id, 'full' ), $thumbnail_id ) : '';
 		}
@@ -1887,6 +1896,17 @@ class Meow_MWSEO_Core
 
 	// "Hidden from search" lives in one place: the sitemap exclusion list (quick edit, Sitemap tab,
 	// Bulk tab). A noindex in _mwseo_robots (imported from another SEO plugin) also counts.
+	function is_term_noindexed( $term_id ) {
+		return strpos( (string) get_term_meta( $term_id, '_mwseo_robots', true ), 'noindex' ) !== false;
+	}
+
+	// Terms hidden from search (the SEO box on the term edit screen), left out of both sitemaps.
+	function get_noindexed_term_ids() {
+		global $wpdb;
+		return array_map( 'intval', (array) $wpdb->get_col( "SELECT term_id FROM {$wpdb->termmeta}
+			WHERE meta_key = '_mwseo_robots' AND meta_value LIKE '%noindex%'" ) );
+	}
+
 	function is_post_noindexed( $post_id ) {
 		$excluded = array_map( 'intval', (array) $this->get_option( 'sitemap_excluded_post_ids', [] ) );
 		if ( in_array( (int) $post_id, $excluded, true ) ) return true;

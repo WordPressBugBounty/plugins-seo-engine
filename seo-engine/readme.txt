@@ -3,8 +3,8 @@ Contributors: TigrouMeow
 Tags: seo, ai-seo, schema, sitemap, mcp
 Donate link: https://www.patreon.com/meowapps
 Requires at least: 6.0
-Tested up to: 7.1
-Stable tag: 1.0.7
+Tested up to: 7.2
+Stable tag: 1.0.8
 Requires PHP: 8.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -299,6 +299,14 @@ No. The Redirections & 404 module handles URL redirects (301, 302, 307, 308, 410
 Yes, and it is fully automatic. When you publish or update a post, SEO Engine instantly notifies Bing, Yandex, Naver and every IndexNow-compatible engine, so your content gets crawled right away instead of waiting. The verification key is generated and served for you; there is nothing to configure. Note that Google does not use IndexNow and keeps reading your sitemap instead.
 
 == Changelog ==
+
+= 1.0.8 (2026/12/12) =
+* Add: Schema: variable products now output a ProductGroup with one Product per variation, each with its own SKU, GTIN, price and availability.
+* Add: Editor: SEO Engine box on the tag and category edit screens.
+* Update: Dashboard: synced the common library with the new Meow Apps dashboard.
+* Update: AI Engine: SEO stats are cached for 10 minutes.
+* Fix: Sitemap: post types without their own URL are no longer listed.
+* Fix: Schema: product Open Graph tags (price, availability, condition, SKU) are back on product pages, and WooCommerce's existing graph nodes are no longer duplicated.
 
 = 1.0.7 (2026/12/08) =
 * Add: Schema: Organization on every page, ItemPage and actions for products, and FAQs from Details and Accordion blocks.

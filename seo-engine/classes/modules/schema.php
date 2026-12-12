@@ -62,6 +62,17 @@ class Meow_MWSEO_Modules_Schema
 		if ( empty( $graph ) ) {
 			return;
 		}
+		// WooCommerce prints its own Product and BreadcrumbList in the footer: it skips the ones
+		// this graph already has, so each entity is on the page once.
+		$ours = array();
+		foreach ( $graph as $node ) {
+			$ours = array_merge( $ours, array_map( 'strtolower', is_array( $node ) ? (array) ( $node['@type'] ?? array() ) : array() ) );
+		}
+		// A ProductGroup (variable product) stands for WooCommerce's Product too.
+		$ours = array_intersect( str_replace( 'productgroup', 'product', $ours ), array( 'product', 'breadcrumblist' ) );
+		add_filter( 'woocommerce_structured_data_type_for_page', function ( $types ) use ( $ours ) {
+			return array_diff( (array) $types, $ours );
+		} );
 		$schema = array( '@context' => 'https://schema.org', '@graph' => $graph );
 		echo '<script type="application/ld+json" class="mwseo-schema">' . "\n";
 		echo wp_json_encode( $schema, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_PRETTY_PRINT );
@@ -146,7 +157,7 @@ class Meow_MWSEO_Modules_Schema
 				case 'Product':
 					$main = $this->product_node( $post, $page_id );
 					// The page of one product: Yoast and Google call it an ItemPage.
-					if ( $main && ( $main['@type'] ?? '' ) === 'Product' && $webpage['@type'] === 'WebPage' ) {
+					if ( $main && in_array( $main['@type'] ?? '', array( 'Product', 'ProductGroup' ), true ) && $webpage['@type'] === 'WebPage' ) {
 						$webpage['@type'] = 'ItemPage';
 					}
 					break;
@@ -427,9 +438,8 @@ class Meow_MWSEO_Modules_Schema
 		if ( !empty( $sku ) ) {
 			$node['sku'] = $sku;
 		}
-		// WooCommerce 9.2+ has a GTIN, UPC, EAN or ISBN field on each product.
-		$gtin = method_exists( $product, 'get_global_unique_id' ) ? preg_replace( '/[^0-9]/', '', (string) $product->get_global_unique_id() ) : '';
-		if ( $gtin !== '' && in_array( strlen( $gtin ), array( 8, 12, 13, 14 ), true ) ) {
+		$gtin = $this->product_gtin( $product );
+		if ( $gtin !== '' ) {
 			$node['gtin'] = $gtin;
 		}
 		$brands = taxonomy_exists( 'product_brand' ) ? get_the_terms( $post->ID, 'product_brand' ) : null;
@@ -437,7 +447,20 @@ class Meow_MWSEO_Modules_Schema
 			$node['brand'] = array( '@type' => 'Brand', 'name' => $brands[0]->name );
 		}
 
-		$node['offers'] = $this->product_offer( $product, $post );
+		$variants = $product->is_type( 'variable' ) ? $this->product_variants( $product, $page_id ) : array();
+		if ( !empty( $variants ) ) {
+			// Google's product variants: the group, then one Product per variation with its own offer.
+			$node['@type'] = 'ProductGroup';
+			$node['productGroupID'] = $sku ?: (string) $product->get_id();
+			unset( $node['sku'], $node['gtin'] );
+			if ( !empty( $variants['variesBy'] ) ) {
+				$node['variesBy'] = $variants['variesBy'];
+			}
+			$node['hasVariant'] = $variants['hasVariant'];
+		}
+		else {
+			$node['offers'] = $this->product_offer( $product, get_permalink( $post ) );
+		}
 		if ( $product->is_purchasable() && $product->is_in_stock() ) {
 			$node['potentialAction'] = array( '@type' => 'BuyAction', 'target' => get_permalink( $post ) );
 		}
@@ -460,12 +483,96 @@ class Meow_MWSEO_Modules_Schema
 		return $this->filtered( 'mwseo_schema_product', $node, $post, $product );
 	}
 
-	private function product_offer( $product, $post )
+	// WooCommerce 9.2+ has a GTIN, UPC, EAN or ISBN field on each product and variation.
+	private function product_gtin( $product )
+	{
+		$gtin = method_exists( $product, 'get_global_unique_id' ) ? preg_replace( '/[^0-9]/', '', (string) $product->get_global_unique_id() ) : '';
+		return in_array( strlen( $gtin ), array( 8, 12, 13, 14 ), true ) ? $gtin : '';
+	}
+
+	/**
+	 * The variations of a variable product as [ 'hasVariant' => Products, 'variesBy' => URLs ],
+	 * each with its own SKU, GTIN, price and availability. Empty when there is none to show, or
+	 * too many to load on every page view: the product then keeps a single offer for its price range.
+	 */
+	private function product_variants( $product, $page_id )
+	{
+		$ids = $product->get_visible_children();
+		if ( empty( $ids ) || count( $ids ) > (int) apply_filters( 'mwseo_schema_max_variants', 50, $product ) ) {
+			return array();
+		}
+		$variants = array();
+		$varies_by = array();
+		foreach ( $ids as $id ) {
+			$variation = wc_get_product( $id );
+			if ( !$variation || $variation->get_price() === '' ) {
+				continue;
+			}
+			$variant = array(
+				'@type' => 'Product',
+				'@id' => $page_id . '#variation-' . $id,
+				'name' => wp_strip_all_tags( $variation->get_name() ),
+				// A variation without its own SKU reads its parent's: every variant needs a unique one.
+				'sku' => $variation->get_sku( 'edit' ) ?: (string) $id,
+			);
+			$gtin = $this->product_gtin( $variation );
+			if ( $gtin !== '' ) {
+				$variant['gtin'] = $gtin;
+			}
+			$image_id = $variation->get_image_id();
+			if ( $image_id && ( $image_url = wp_get_attachment_url( $image_id ) ) ) {
+				$variant['image'] = $image_url;
+			}
+			foreach ( $variation->get_attributes() as $attribute => $value ) {
+				// Empty: the variation is for "Any" value of this attribute.
+				if ( $value === '' || ( $text = wp_strip_all_tags( $variation->get_attribute( $attribute ) ) ) === '' ) {
+					continue;
+				}
+				$label = wc_attribute_label( $attribute, $product );
+				$property = $this->variant_property( $attribute, $label );
+				if ( $property ) {
+					$variant[$property] = $text;
+					$varies_by[$property] = 'https://schema.org/' . $property;
+				}
+				else {
+					$variant['additionalProperty'][] = array( '@type' => 'PropertyValue', 'name' => $label, 'value' => $text );
+				}
+			}
+			$variant['offers'] = $this->product_offer( $variation, $variation->get_permalink() );
+			$variants[] = $variant;
+		}
+		return empty( $variants ) ? array() : array( 'hasVariant' => $variants, 'variesBy' => array_values( $varies_by ) );
+	}
+
+	/**
+	 * The schema.org property (size, color, material, pattern) of a WooCommerce attribute, from its
+	 * name in a few languages. Google's variesBy knows no other: the rest is an additionalProperty.
+	 */
+	private function variant_property( $attribute, $label )
+	{
+		$names = array(
+			'size' => array( 'size', 'sizes', 'taille', 'tailles', 'pointure', 'grosse', 'groesse', 'talla', 'taglia' ),
+			'color' => array( 'color', 'colors', 'colour', 'colours', 'couleur', 'couleurs', 'farbe', 'colore' ),
+			'material' => array( 'material', 'materials', 'matiere', 'materiau', 'materiale' ),
+			'pattern' => array( 'pattern', 'motif', 'muster' ),
+		);
+		$found = '';
+		foreach ( array( preg_replace( '/^pa_/', '', $attribute ), $label ) as $name ) {
+			foreach ( $names as $property => $words ) {
+				if ( !$found && in_array( sanitize_title( $name ), $words, true ) ) {
+					$found = $property;
+				}
+			}
+		}
+		return apply_filters( 'mwseo_schema_variant_property', $found, $attribute, $label );
+	}
+
+	private function product_offer( $product, $url )
 	{
 		$currency = get_woocommerce_currency();
 		$offer = array(
 			'@type' => 'Offer',
-			'url' => get_permalink( $post ),
+			'url' => $url,
 			'priceCurrency' => $currency,
 			'availability' => $product->is_in_stock() ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
 			'seller' => array( '@id' => $this->id( 'organization' ) ),
@@ -486,14 +593,25 @@ class Meow_MWSEO_Modules_Schema
 		if ( $price !== '' ) {
 			$price = wc_format_decimal( $price, $decimals );
 			$offer['price'] = $price;
-			$offer['priceSpecification'] = array(
+			$spec = array(
 				'@type' => 'UnitPriceSpecification',
 				'price' => $price,
 				'priceCurrency' => $currency,
 				'valueAddedTaxIncluded' => wc_prices_include_tax(),
 			);
-			if ( $product->is_on_sale() && ( $sale_end = $product->get_date_on_sale_to() ) ) {
-				$offer['priceValidUntil'] = $sale_end->date( 'Y-m-d' );
+			$offer['priceSpecification'] = $spec;
+			if ( $product->is_on_sale() ) {
+				if ( $sale_end = $product->get_date_on_sale_to() ) {
+					$offer['priceValidUntil'] = $sale_end->date( 'Y-m-d' );
+				}
+				// The regular price next to the sale price, as WooCommerce's own markup has it.
+				$regular = $product->is_type( 'variable' ) ? $product->get_variation_regular_price( 'min' ) : $product->get_regular_price();
+				if ( (float) $regular > (float) $price ) {
+					$offer['priceSpecification'] = array( $spec, array_merge( $spec, array(
+						'price' => wc_format_decimal( $regular, $decimals ),
+						'priceType' => 'https://schema.org/ListPrice',
+					) ) );
+				}
 			}
 		}
 		return $offer;

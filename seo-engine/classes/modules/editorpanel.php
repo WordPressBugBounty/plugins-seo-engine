@@ -20,6 +20,8 @@ class Meow_MWSEO_Modules_EditorPanel
 		// Same fields for the classic editor (WooCommerce products, sites without the block editor).
 		add_action( 'add_meta_boxes', array( $this, 'add_classic_box' ), 10, 2 );
 		add_action( 'save_post', array( $this, 'save_classic_box' ), 10, 2 );
+		// And for terms (categories, tags, product categories...). At init 20: taxonomies exist by then.
+		add_action( 'init', array( $this, 'register_term_box' ), 20 );
 	}
 
 	#region Classic editor
@@ -106,6 +108,105 @@ class Meow_MWSEO_Modules_EditorPanel
 				// update_post_meta() unslashes: slash first, or backslashes in titles get lost.
 				update_post_meta( $post_id, $meta_key, wp_slash( $value ) );
 			}
+		}
+	}
+
+	#endregion
+
+	#region Term edit screens
+
+	public function register_term_box()
+	{
+		if ( !is_admin() || !$this->core->should_render_frontend_meta() ) {
+			return;
+		}
+		$taxonomies = (array) apply_filters( 'mwseo_category_taxonomies', array_keys( $this->core->get_taxonomies() ) );
+		foreach ( $taxonomies as $taxonomy ) {
+			// After the term's own table, in a box of ours: a fieldset whose legend sits in the border.
+			add_action( $taxonomy . '_edit_form', array( $this, 'render_term_box' ), 20 );
+		}
+		add_action( 'edited_term', array( $this, 'save_term_box' ) );
+	}
+
+	public function render_term_box( $term )
+	{
+		wp_nonce_field( 'mwseo_term_box', 'mwseo_term_box_nonce' );
+		$site = trim( get_bloginfo( 'name' ) );
+		// Same default as Meow_MWSEO_Core::build_title(), which only knows the term on the frontend.
+		$default_title = $this->core->to_plain_text( $term->name . ( $site !== '' ? ' ' . $this->core->get_title_separator() . ' ' . $site : '' ) );
+		$default_description = $this->core->to_plain_text( $term->description );
+		$title_max = (int) $this->core->get_option( 'title_length_max', 75 );
+		$excerpt_max = (int) $this->core->get_option( 'excerpt_length_max', 160 );
+		?>
+		<fieldset id="mwseo-term-box" style="border: 1px dashed #c3c4c7; border-radius: 4px; padding: 0 16px 4px; margin: 20px 0; max-width: 960px;">
+		<legend style="padding: 0 8px; font-weight: 600; color: #50575e;">SEO Engine</legend>
+		<table class="form-table" role="presentation" style="margin-top: 0;">
+		<tr class="form-field">
+			<th scope="row"><label for="mwseo_seo_title"><?php esc_html_e( 'SEO Title', 'seo-engine' ); ?></label></th>
+			<td>
+				<input type="text" id="mwseo_seo_title" name="mwseo_seo_title" value="<?php echo esc_attr( (string) get_term_meta( $term->term_id, '_mwseo_title', true ) ); ?>" placeholder="<?php echo esc_attr( $default_title ); ?>" />
+				<p class="description"><?php echo esc_html( sprintf( __( 'Empty: the default shown in the field. Up to %d characters.', 'seo-engine' ), $title_max ) ); ?></p>
+			</td>
+		</tr>
+		<tr class="form-field">
+			<th scope="row"><label for="mwseo_seo_excerpt"><?php esc_html_e( 'SEO Description', 'seo-engine' ); ?></label></th>
+			<td>
+				<textarea id="mwseo_seo_excerpt" name="mwseo_seo_excerpt" rows="3" placeholder="<?php echo esc_attr( $default_description ); ?>"><?php echo esc_textarea( (string) get_term_meta( $term->term_id, '_mwseo_description', true ) ); ?></textarea>
+				<p class="description"><?php echo esc_html( sprintf( __( 'Empty: the default shown in the field. Up to %d characters.', 'seo-engine' ), $excerpt_max ) ); ?></p>
+			</td>
+		</tr>
+		<?php if ( $this->core->get_option( 'social_networks', false ) ) : ?>
+		<tr class="form-field">
+			<th scope="row"><label for="mwseo_social_image"><?php esc_html_e( 'Social Image', 'seo-engine' ); ?></label></th>
+			<td>
+				<input type="url" id="mwseo_social_image" name="mwseo_social_image" placeholder="https://" value="<?php echo esc_attr( (string) get_term_meta( $term->term_id, '_mwseo_social_image', true ) ); ?>" />
+				<p class="description"><?php esc_html_e( 'Empty: the thumbnail of the term (product categories), then the default image.', 'seo-engine' ); ?></p>
+			</td>
+		</tr>
+		<?php endif; ?>
+		<tr class="form-field">
+			<th scope="row"><?php esc_html_e( 'Search Engines', 'seo-engine' ); ?></th>
+			<td>
+				<label for="mwseo_noindex">
+					<input type="checkbox" id="mwseo_noindex" name="mwseo_noindex" value="1" <?php checked( $this->core->is_term_noindexed( $term->term_id ) ); ?> />
+					<?php esc_html_e( 'Hide from search engines (noindex), and leave out of the sitemap.', 'seo-engine' ); ?>
+				</label>
+			</td>
+		</tr>
+		</table>
+		</fieldset>
+		<?php
+	}
+
+	public function save_term_box( $term_id )
+	{
+		// The nonce also tells this form apart from Quick Edit, which has no checkbox and would clear noindex.
+		if ( !isset( $_POST['mwseo_term_box_nonce'] ) || !wp_verify_nonce( sanitize_key( $_POST['mwseo_term_box_nonce'] ), 'mwseo_term_box' ) ) {
+			return;
+		}
+		if ( !current_user_can( 'edit_term', $term_id ) ) {
+			return;
+		}
+		$was_noindexed = $this->core->is_term_noindexed( $term_id );
+		$values = array(
+			'_mwseo_title' => trim( wp_strip_all_tags( wp_unslash( $_POST['mwseo_seo_title'] ?? '' ) ) ),
+			'_mwseo_description' => trim( wp_strip_all_tags( wp_unslash( $_POST['mwseo_seo_excerpt'] ?? '' ) ) ),
+			'_mwseo_robots' => empty( $_POST['mwseo_noindex'] ) ? '' : 'noindex',
+		);
+		if ( isset( $_POST['mwseo_social_image'] ) ) {
+			$values['_mwseo_social_image'] = esc_url_raw( trim( wp_unslash( $_POST['mwseo_social_image'] ) ) );
+		}
+		foreach ( $values as $meta_key => $value ) {
+			if ( $value === '' ) {
+				delete_term_meta( $term_id, $meta_key );
+			}
+			else {
+				update_term_meta( $term_id, $meta_key, wp_slash( $value ) );
+			}
+		}
+		// The custom sitemap is made of static files: rebuild them when the term enters or leaves it.
+		if ( $was_noindexed !== $this->core->is_term_noindexed( $term_id ) ) {
+			$this->core->generate_sitemap();
 		}
 	}
 

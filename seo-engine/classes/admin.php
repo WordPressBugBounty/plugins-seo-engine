@@ -30,14 +30,16 @@ class Meow_MWSEO_Admin extends MeowKit_MWSEO_Admin {
 	}
 
 	// Hidden-from-search posts (sitemap exclusion list or _mwseo_robots) get noindex,follow.
+	// Same for terms hidden from the SEO box of their edit screen.
 	function post_robots( $robots ) {
-		if ( !is_singular() ) return $robots;
-		$post_id = get_queried_object_id();
-		$value = (string) get_post_meta( $post_id, '_mwseo_robots', true );
+		$is_term = ( is_category() || is_tag() || is_tax() ) && get_queried_object() instanceof WP_Term;
+		if ( !is_singular() && !$is_term ) return $robots;
+		$id = get_queried_object_id();
+		$value = (string) ( $is_term ? get_term_meta( $id, '_mwseo_robots', true ) : get_post_meta( $id, '_mwseo_robots', true ) );
 		foreach ( array_filter( array_map( 'trim', explode( ',', $value ) ) ) as $directive ) {
 			$robots[ $directive ] = true;
 		}
-		if ( $this->core->is_post_noindexed( $post_id ) ) {
+		if ( $is_term ? $this->core->is_term_noindexed( $id ) : $this->core->is_post_noindexed( $id ) ) {
 			$robots['noindex'] = true;
 			// An imported nofollow stays: "nofollow, follow" would contradict itself.
 			if ( empty( $robots['nofollow'] ) ) {
@@ -136,7 +138,7 @@ class Meow_MWSEO_Admin extends MeowKit_MWSEO_Admin {
 		if ( $type === 'article' || $type === 'product' ) {
 			$tags[] = array( 'article:modified_time', get_post_modified_time( 'c', true, $post ) );
 		}
-		else if ( $type === 'product' && function_exists( 'wc_get_product' ) ) {
+		if ( $type === 'product' && function_exists( 'wc_get_product' ) ) {
 			$product = wc_get_product( $post->ID );
 			if ( $product ) {
 				if ( $product->get_price() !== '' ) {
