@@ -4,7 +4,7 @@ Tags: seo, ai-seo, schema, sitemap, mcp
 Donate link: https://www.patreon.com/meowapps
 Requires at least: 6.0
 Tested up to: 7.2
-Stable tag: 1.0.8
+Stable tag: 1.0.9
 Requires PHP: 8.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -299,6 +299,12 @@ No. The Redirections & 404 module handles URL redirects (301, 302, 307, 308, 410
 Yes, and it is fully automatic. When you publish or update a post, SEO Engine instantly notifies Bing, Yandex, Naver and every IndexNow-compatible engine, so your content gets crawled right away instead of waiting. The verification key is generated and served for you; there is nothing to configure. Note that Google does not use IndexNow and keeps reading your sitemap instead.
 
 == Changelog ==
+
+= 1.0.9 (2026/12/17) =
+* Add: 404 log: suggested target page for each broken link, and vulnerability scanner hits now hidden.
+* Update: Magic Fix: finds internal link placements in content written without paragraph tags, and explains why when it can't (thanks Remi).
+* Update: Dashboard: synced the shared common library.
+* Fix: Settings: tab links like content-seo and speed-vitals now open the right tab.
 
 = 1.0.8 (2026/12/12) =
 * Add: Schema: variable products now output a ProductGroup with one Product per variation, each with its own SKU, GTIN, price and availability.

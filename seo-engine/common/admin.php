@@ -4,8 +4,7 @@ if ( !class_exists( 'MeowKit_MWSEO_Admin' ) ) {
 
   class MeowKit_MWSEO_Admin {
     public static $loaded = false;
-    public static $version = '5.1';
-    public static $admin_version = '5.5';
+    public static $admin_version = '5.6';
     public static $network_license_modal_added = false;
     public static $network_license_plugins = [];
 
@@ -977,7 +976,7 @@ if ( !class_exists( 'MeowKit_MWSEO_Admin' ) ) {
       return sprintf(
         // translators: %1$s is the version of the interface; %2$s is a file path.
         __( 'Thanks for using <a href="https://meowapps.com">Meow Apps</a>! This is the Meow Admin %1$s <br /><i>Loaded from %2$s </i>', 'seo-engine' ),
-        MeowKit_MWSEO_Admin::$version,
+        MeowKit_MWSEO_Admin::$admin_version,
         __FILE__
       );
     }

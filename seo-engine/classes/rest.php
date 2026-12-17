@@ -2237,9 +2237,10 @@ class Meow_MWSEO_Rest
 			$result = $this->core->pro->magic_fix->generate_solution( $post, $issue_type );
 
 			if ( $result === false ) {
+				$reason = $this->core->pro->magic_fix->last_error;
 				return new WP_REST_Response([
 					'success' => false,
-					'message' => 'Could not generate solution. Please try again.',
+					'message' => $reason ?: 'Could not generate solution. Please try again.',
 				], 200 );
 			}
 
@@ -3192,6 +3193,7 @@ class Meow_MWSEO_Rest
 
 			if ( $type === 'not_found' ) {
 				$args['include_ignored'] = !empty( $params['include_ignored'] );
+				$args['include_probes'] = !empty( $params['include_probes'] );
 				$data = $mod->list_404s( $args );
 			} else {
 				if ( isset( $params['enabled'] ) && $params['enabled'] !== '' && $params['enabled'] !== null ) {

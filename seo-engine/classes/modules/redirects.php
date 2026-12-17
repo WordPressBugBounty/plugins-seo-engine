@@ -249,6 +249,12 @@ class Meow_MWSEO_Modules_Redirects
 
 		$normalized = $this->normalize_path( $path );
 
+		// .well-known is for protocol checks (passkeys, Chrome's traffic-advice), never a
+		// page: on meowapps.com they were 19k hits burying the real 404s (2026-12-12).
+		if ( stripos( $normalized, '/.well-known/' ) === 0 ) {
+			return;
+		}
+
 		// Skip media / asset extensions — broken images and files are noise
 		// for SEO, and would otherwise dominate the 404 log.
 		if ( $this->is_asset_path( $normalized ) ) {
@@ -461,6 +467,7 @@ class Meow_MWSEO_Modules_Redirects
 			'page' => 1,
 			'limit' => 50,
 			'include_ignored' => false,
+			'include_probes' => false,
 		);
 		$args = wp_parse_args( $args, $defaults );
 
@@ -469,6 +476,18 @@ class Meow_MWSEO_Modules_Redirects
 
 		if ( !$args['include_ignored'] ) {
 			$where[] = 'ignored = 0';
+		}
+		// Probes are hidden, not deleted: a site migrated from a .php site may want
+		// to redirect its old URLs, and "Show probes" brings them back.
+		$probe_sql = "( url LIKE '/.well-known/%%' OR url REGEXP %s )";
+		$probes = 0;
+		if ( !$args['include_probes'] ) {
+			$probes = (int) $wpdb->get_var( $wpdb->prepare(
+				"SELECT COUNT(*) FROM $this->log_404_table WHERE " . ( $args['include_ignored'] ? '1=1' : 'ignored = 0' ) . " AND $probe_sql",
+				self::PROBE_REGEX
+			) );
+			$where[] = "NOT $probe_sql";
+			$values[] = self::PROBE_REGEX;
 		}
 		if ( $args['search'] !== '' ) {
 			$where[] = '(url LIKE %s OR last_referer LIKE %s)';
@@ -494,14 +513,59 @@ class Meow_MWSEO_Modules_Redirects
 		$sql = "SELECT * FROM $this->log_404_table WHERE $where_sql ORDER BY $sort $order LIMIT %d OFFSET %d";
 		$values[] = $limit; $values[] = $offset;
 
-		$rows = $wpdb->get_results( $wpdb->prepare( $sql, ...$values ), ARRAY_A );
+		$rows = $wpdb->get_results( $wpdb->prepare( $sql, ...$values ), ARRAY_A ) ?: array();
+		foreach ( $rows as &$row ) {
+			$row['suggestion'] = $this->suggest_target( $row['url'] );
+		}
+		unset( $row );
 
 		return array(
 			'total' => $total,
 			'page' => $page,
 			'limit' => $limit,
-			'rows' => $rows ?: array(),
+			'rows' => $rows,
+			'probes' => $probes,
 		);
+	}
+
+	// Paths only vulnerability scanners ask for: scripts, config and backup files, dotfiles.
+	// MySQL REGEXP, matched case-insensitively by the table's collation.
+	const PROBE_REGEX = '(\\.(php[0-9]*|phtml|asp|aspx|jsp|cgi|env|ini|sql|bak|old|swp|ya?ml)$)|(/\\.[a-z])|(^/cgi-bin/)';
+
+	/**
+	 * A published page whose slug matches the 404's last segment, or that segment with
+	 * its last words dropped (/meow-lightbox-tutorial → /meow-lightbox). Null otherwise.
+	 */
+	private function suggest_target( $url ) {
+		global $wpdb;
+		$segment = basename( untrailingslashit( (string) wp_parse_url( $url, PHP_URL_PATH ) ) );
+		$words = array_values( array_filter( explode( '-', sanitize_title( $segment ) ) ) );
+		$types = get_post_types( array( 'public' => true ) );
+		unset( $types['attachment'] );
+		if ( empty( $words ) || empty( $types ) ) {
+			return null;
+		}
+		$in = implode( ',', array_fill( 0, count( $types ), '%s' ) );
+		while ( !empty( $words ) ) {
+			$slug = implode( '-', $words );
+			if ( mb_strlen( $slug ) < 4 ) {
+				break;
+			}
+			$id = $wpdb->get_var( $wpdb->prepare(
+				"SELECT ID FROM $wpdb->posts WHERE post_name = %s AND post_status = 'publish' AND post_type IN ($in) ORDER BY post_type = 'page' DESC, ID DESC LIMIT 1",
+				$slug, ...array_values( $types )
+			) );
+			if ( $id ) {
+				$link = get_permalink( (int) $id );
+				$path = $link ? wp_parse_url( $link, PHP_URL_PATH ) : '';
+				// Never suggest the 404 itself (a trailing-slash twin, for example).
+				if ( $path && untrailingslashit( $path ) !== untrailingslashit( $url ) ) {
+					return array( 'url' => $path, 'title' => get_the_title( (int) $id ) );
+				}
+			}
+			array_pop( $words );
+		}
+		return null;
 	}
 
 	/**
