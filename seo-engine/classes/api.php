@@ -30,6 +30,7 @@ class Meow_MWSEO_API {
     // strip_tags, and saying "success" there sent a user hunting for a phantom write bug.
     $result = $this->core->set_seo_title( $post, $title );
     if ( ! $result ) { return [ "success" => false, "message" => "The title was empty after sanitization, nothing was saved." ]; }
+    $this->core->analyze_on_update( $post->ID, $post, true );
     return [ "success" => true, "data" => $result ];
     }
 
@@ -51,6 +52,7 @@ class Meow_MWSEO_API {
 
     $result = $this->core->set_seo_excerpt( $post, $excerpt );
     if ( ! $result ) { return [ "success" => false, "message" => "The excerpt was empty after sanitization, nothing was saved." ]; }
+    $this->core->analyze_on_update( $post->ID, $post, true );
     return [ "success" => true, "data" => $result ];
     }
 

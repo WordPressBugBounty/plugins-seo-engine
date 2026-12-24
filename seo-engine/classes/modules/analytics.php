@@ -826,12 +826,18 @@ class Meow_MWSEO_Modules_Analytics
 	private function build_post_path_map( $post_ids )
 	{
 		$map = array();
-		foreach ( $post_ids as $pid ) {
-			$pl   = get_permalink( $pid );
-			$host = parse_url( $pl, PHP_URL_HOST );
-			$path = $this->normalize_visitor_path( parse_url( $pl, PHP_URL_PATH ) );
-			$map[ $host . '|' . $path ] = $pid;
-			if ( !isset( $map[ '*|' . $path ] ) ) $map[ '*|' . $path ] = $pid;
+		// An address needs the whole post: one by one, sorting 1,200 of them by visitors took 2,700
+		// queries and 42 MB.
+		foreach ( array_chunk( $post_ids, 100 ) as $chunk ) {
+			_prime_post_caches( $chunk, true, false );
+			foreach ( $chunk as $pid ) {
+				$pl   = get_permalink( $pid );
+				$host = parse_url( $pl, PHP_URL_HOST );
+				$path = $this->normalize_visitor_path( parse_url( $pl, PHP_URL_PATH ) );
+				$map[ $host . '|' . $path ] = $pid;
+				if ( !isset( $map[ '*|' . $path ] ) ) $map[ '*|' . $path ] = $pid;
+			}
+			if ( count( $post_ids ) > 100 ) $this->core->flush_runtime_cache();
 		}
 		return $map;
 	}

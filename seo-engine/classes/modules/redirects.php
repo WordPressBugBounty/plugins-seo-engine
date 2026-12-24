@@ -30,6 +30,7 @@ class Meow_MWSEO_Modules_Redirects
 		$this->maybe_create_404_log_table();
 
 		add_action( 'template_redirect', array( $this, 'handle_redirect_match' ), 1 );
+		add_action( 'admin_init', array( $this, 'add_capability' ) );
 
 		if ( $this->core->get_option( 'redirects_track_404', true ) ) {
 			add_action( 'template_redirect', array( $this, 'maybe_log_404' ), 99 );
@@ -43,6 +44,14 @@ class Meow_MWSEO_Modules_Redirects
 		add_action( 'mwseo_prune_404_log', array( $this, 'prune_old_404s' ) );
 		if ( !wp_next_scheduled( 'mwseo_prune_404_log' ) ) {
 			wp_schedule_event( time() + 3600, 'daily', 'mwseo_prune_404_log' );
+		}
+	}
+
+	// Administrators don't need it, but role editors only list the capabilities a role has.
+	public function add_capability() {
+		$role = get_role( 'administrator' );
+		if ( $role && !$role->has_cap( 'mwseo_manage_redirects' ) ) {
+			$role->add_cap( 'mwseo_manage_redirects' );
 		}
 	}
 
@@ -126,10 +135,22 @@ class Meow_MWSEO_Modules_Redirects
 		}
 
 		$normalized = $this->normalize_path( $path );
+		$rule = $this->find_rule( $normalized );
+		if ( $rule ) {
+			$this->execute_redirect( $rule, $normalized );
+		}
+	}
+
+	/**
+	 * The enabled rule a visitor of this path gets, with its final target_url. Null if none.
+	 */
+	private function find_rule( $normalized ) {
+		// Every change to the rules moves last_changed, so cached entries are never stale.
+		$version = wp_cache_get_last_changed( 'mwseo_redirects' );
 		$hash = md5( $normalized );
 
 		// Try exact match (cached)
-		$rule = wp_cache_get( $hash, 'mwseo_redirects' );
+		$rule = wp_cache_get( "$hash:$version", 'mwseo_redirects' );
 		if ( $rule === false ) {
 			global $wpdb;
 			$rule = $wpdb->get_row( $wpdb->prepare(
@@ -139,21 +160,20 @@ class Meow_MWSEO_Modules_Redirects
 				$hash
 			), ARRAY_A );
 			// Cache result (positive or negative) for 5 minutes
-			wp_cache_set( $hash, $rule ?: 'none', 'mwseo_redirects', 300 );
+			wp_cache_set( "$hash:$version", $rule ?: 'none', 'mwseo_redirects', 300 );
 		}
 
 		if ( is_array( $rule ) && !empty( $rule ) ) {
-			$this->execute_redirect( $rule, $normalized );
-			return;
+			return $rule;
 		}
 
 		// Skip regex scan for static assets — never redirected anyway
 		if ( preg_match( '/\.(jpg|jpeg|png|gif|webp|svg|ico|css|js|map|woff2?|ttf|eot|mp4|mp3|pdf|zip|xml)$/i', $normalized ) ) {
-			return;
+			return null;
 		}
 
 		// Regex rules (Pro only) — load all enabled regex rules from cache, scan in PHP
-		$regex_rules = wp_cache_get( 'all_regex', 'mwseo_redirects' );
+		$regex_rules = wp_cache_get( "all_regex:$version", 'mwseo_redirects' );
 		if ( $regex_rules === false ) {
 			global $wpdb;
 			$regex_rules = $wpdb->get_results(
@@ -161,7 +181,7 @@ class Meow_MWSEO_Modules_Redirects
 				 WHERE match_type = 'regex' AND enabled = 1",
 				ARRAY_A
 			);
-			wp_cache_set( 'all_regex', $regex_rules ?: array(), 'mwseo_redirects', 300 );
+			wp_cache_set( "all_regex:$version", $regex_rules ?: array(), 'mwseo_redirects', 300 );
 		}
 
 		if ( !empty( $regex_rules ) && class_exists( 'MeowPro_MWSEO_Core' ) ) {
@@ -170,20 +190,72 @@ class Meow_MWSEO_Modules_Redirects
 				$result = @preg_match( $pattern, $normalized );
 				if ( $result === 1 ) {
 					$target = @preg_replace( $pattern, $r['target_url'], $normalized );
-					$rule = array(
+					return array(
 						'id' => $r['id'],
 						'target_url' => $target,
 						'status_code' => $r['status_code'],
 					);
-					$this->execute_redirect( $rule, $normalized );
-					return;
 				}
 			}
 		}
+		return null;
+	}
+
+	/**
+	 * Warn when a rule sends visitors to a URL that is itself redirected.
+	 * @return array Empty, or 'warning' with 'suggested_target' when there is a final URL to use.
+	 */
+	private function check_chain( $rule ) {
+		$is_regex = $rule['match_type'] === 'regex';
+		// A regex target with capture groups has no single destination to follow.
+		if ( !(int) $rule['enabled'] || (int) $rule['status_code'] === 410
+			|| ( $is_regex && preg_match( '/[$\\\\]\{?\d/', $rule['target_url'] ) ) ) {
+			return array();
+		}
+
+		$target = $rule['target_url'];
+		$visited = $is_regex ? array() : array( $rule['source_url'] );
+		// ponytail: 10 hops, about where browsers give up too.
+		for ( $hops = 0; $hops < 10; $hops++ ) {
+			$path = $this->local_path( $target );
+			if ( $path !== null && in_array( $path, $visited, true ) ) {
+				return array( 'warning' => __( 'This redirect loops: its target leads back to itself, so visitors get an error.', 'seo-engine' ) );
+			}
+			$next = $path === null ? null : $this->find_rule( $path );
+			if ( !$next ) { break; }
+			if ( (int) $next['status_code'] === 410 ) {
+				return array( 'warning' => __( 'The target of this redirect ends on a URL marked as 410 Gone.', 'seo-engine' ) );
+			}
+			$visited[] = $path;
+			$target = $next['target_url'];
+		}
+
+		if ( $hops === 0 ) { return array(); }
+		if ( $hops === 10 ) {
+			return array( 'warning' => __( 'The target of this redirect goes through too many other redirects.', 'seo-engine' ) );
+		}
+		return array(
+			/* translators: %s: URL */
+			'warning' => sprintf( __( 'The target is itself redirected. Point directly to the final URL instead: %s', 'seo-engine' ), $target ),
+			'suggested_target' => $target,
+		);
+	}
+
+	// The path of a redirect target as it will be requested, or null when it is on another site.
+	private function local_path( $target ) {
+		$url = $this->absolute_target( $target );
+		if ( strcasecmp( (string) wp_parse_url( $url, PHP_URL_HOST ), (string) wp_parse_url( home_url(), PHP_URL_HOST ) ) !== 0 ) {
+			return null;
+		}
+		return $this->normalize_path( (string) wp_parse_url( $url, PHP_URL_PATH ) );
+	}
+
+	private function absolute_target( $target ) {
+		return preg_match( '#^https?://#i', $target ) ? $target : home_url( '/' . ltrim( $target, '/' ) );
 	}
 
 	private function execute_redirect( $rule, $source_path ) {
-		$target = $rule['target_url'];
+		$target = $this->absolute_target( $rule['target_url'] );
 		$status = intval( $rule['status_code'] );
 
 		// 410 Gone — set status, do not redirect
@@ -192,14 +264,6 @@ class Meow_MWSEO_Modules_Redirects
 			status_header( 410 );
 			nocache_headers();
 			return;
-		}
-
-		// Resolve relative target to absolute URL
-		if ( $target && $target[0] === '/' ) {
-			$target = home_url( $target );
-		}
-		elseif ( !preg_match( '#^https?://#i', $target ) ) {
-			$target = home_url( '/' . ltrim( $target, '/' ) );
 		}
 
 		$this->queue_hit_increment( $rule['id'] );
@@ -361,6 +425,14 @@ class Meow_MWSEO_Modules_Redirects
 		$new_path = $this->normalize_path( wp_parse_url( $new_url, PHP_URL_PATH ) );
 
 		if ( $old_path === $new_path ) { return; }
+
+		// The page took back a URL it had left: our own redirect there would now loop with
+		// the one below. Redirects added by hand are never touched.
+		global $wpdb;
+		$this->delete_redirects( $wpdb->get_col( $wpdb->prepare(
+			"SELECT id FROM $this->redirects_table WHERE source_hash = %s AND match_type = 'exact' AND notes = 'auto: slug change'",
+			md5( $new_path )
+		) ) );
 
 		$this->save_redirect( array(
 			'source_url' => $old_path,
@@ -571,8 +643,8 @@ class Meow_MWSEO_Modules_Redirects
 	/**
 	 * Create or update a redirect rule.
 	 * @param array $data Rule fields.
-	 * @param bool  $skip_if_exists If true, do nothing when an exact rule for this source already exists.
-	 * @return array|WP_Error Saved row or error.
+	 * @param bool  $skip_if_exists If true, do nothing when another rule already has this source.
+	 * @return array|WP_Error Saved row (plus 'warning' and 'suggested_target' if it chains) or error.
 	 */
 	public function save_redirect( $data, $skip_if_exists = false ) {
 		global $wpdb;
@@ -616,10 +688,10 @@ class Meow_MWSEO_Modules_Redirects
 
 		$source_hash = md5( $match_type === 'exact' ? $source_url : $source_url );
 
-		if ( $skip_if_exists && $match_type === 'exact' ) {
+		if ( $skip_if_exists ) {
 			$existing = $wpdb->get_var( $wpdb->prepare(
-				"SELECT id FROM $this->redirects_table WHERE source_hash = %s AND match_type = 'exact' LIMIT 1",
-				$source_hash
+				"SELECT id FROM $this->redirects_table WHERE source_hash = %s AND match_type = %s AND id != %d LIMIT 1",
+				$source_hash, $match_type, $id
 			) );
 			if ( $existing ) { return array( 'id' => (int) $existing, 'skipped' => true ); }
 		}
@@ -647,7 +719,11 @@ class Meow_MWSEO_Modules_Redirects
 
 		$this->flush_caches();
 
-		return $this->get_redirect( $id );
+		$saved = $this->get_redirect( $id );
+		if ( !$saved ) {
+			return new WP_Error( 'not_saved', 'The redirect could not be saved, or no longer exists.' );
+		}
+		return array_merge( $saved, $this->check_chain( $saved ) );
 	}
 
 	public function import_from_rank_math() {
@@ -863,9 +939,7 @@ class Meow_MWSEO_Modules_Redirects
 	}
 
 	private function flush_caches() {
-		// Object cache uses keys keyed by source_hash and a singleton 'all_regex' key.
-		// Clear the regex cache; per-hash entries are fine to leave because TTL is 5min.
-		wp_cache_delete( 'all_regex', 'mwseo_redirects' );
+		wp_cache_set( 'last_changed', microtime(), 'mwseo_redirects' );
 	}
 
 	#endregion

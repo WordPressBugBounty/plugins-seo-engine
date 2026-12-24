@@ -29,6 +29,7 @@ class Meow_MWSEO_Core
 	public $redirects_module = null;
 	public $indexnow_module = null;
 	public $breadcrumbs_module = null;
+	public $changes_module = null;
 
 	public function __construct() {
 		global $mwseo_core;
@@ -145,6 +146,9 @@ class Meow_MWSEO_Core
 		// SEO panel in the block editor (title, description, index status)
 		new Meow_MWSEO_Modules_EditorPanel( $this );
 
+		// Keeps the old titles and descriptions, to put them back and compare
+		$this->changes_module = new Meow_MWSEO_Modules_Changes( $this );
+
 		// Analytics
 		if ( class_exists( 'Meow_MWSEO_Modules_Analytics' ) ) {
 			$this->analytics_module = new Meow_MWSEO_Modules_Analytics( $this );
@@ -213,9 +217,7 @@ class Meow_MWSEO_Core
 			unlink( $logPath );
 		}
 
-		$options = $this->get_all_options();
-		$options['logs_path'] = null;
-		$this->update_options( $options );
+		$this->patch_options( [ 'logs_path' => null ] );
 	}
 
 	function get_logs_path() {
@@ -238,9 +240,8 @@ class Meow_MWSEO_Core
 			if ( !file_exists( $path ) ) {
 				touch( $path );
 			}
-			$options = $this->get_all_options();
-			$options['logs_path'] = $path;
-			$this->update_options( $options );
+			// Only this key: a setting saved at the same moment must not go back to its old value.
+			$this->patch_options( [ 'logs_path' => $path ] );
 		}
 
 		return $path;
@@ -443,7 +444,9 @@ class Meow_MWSEO_Core
 		if ( !in_array( $post->post_type, $public_types, true ) ) return;
 		if ( empty( get_post_meta( $post_id, '_mwseo_analysis', true ) ) ) return;
 
+		// Also called when only the SEO title or description changed, without a save_post.
 		$analyze_on_update = $this->get_option( 'analyze_on_update', 'quick' );
+		if ( $analyze_on_update === 'none' || $analyze_on_update === false ) return;
 		$analysis_type = ( $analyze_on_update === 'full' ) ? 'full' : 'quick';
 		if ( !wp_next_scheduled( 'mwseo_analyze_post_event', array( $post_id, $analysis_type ) ) ) {
 			wp_schedule_single_event( time() + 10, 'mwseo_analyze_post_event', array( $post_id, $analysis_type ) );
@@ -791,7 +794,7 @@ class Meow_MWSEO_Core
 			}
 		}
 		$title = trim( $title );
-		$site = trim( get_bloginfo( 'name' ) );
+		$site = $this->get_site_name( $post->ID ?? 0 );
 		if ( !$override && $site !== '' ) {
 			$title = $title . ' ' . $this->get_title_separator() . ' ' . $site;
 		}
@@ -1486,6 +1489,11 @@ class Meow_MWSEO_Core
 		return apply_filters( 'mwseo_allow_usage', current_user_can( 'administrator' ) );
 	}
 
+	// Redirections & 404 only, so an editorial team can handle them without admin rights.
+	function can_manage_redirects() {
+		return apply_filters( 'mwseo_allow_redirects', $this->can_access_settings() || current_user_can( 'mwseo_manage_redirects' ) );
+	}
+
 	#region Options
 
 	function get_option( $option, $default = null ) {
@@ -1561,7 +1569,7 @@ class Meow_MWSEO_Core
 			'analytics' => true,
 			
 			// Content SEO
-			'default_post_type' => 'post',
+			'default_post_type' => 'any',
 			'posts_limit' => 10,
 			'posts_sort' => array( 'accessor' => 'score', 'by' => 'asc' ),
 			'posts_filter' => 'all',
@@ -1675,6 +1683,7 @@ class Meow_MWSEO_Core
 			'ai_keywords' => false,
 			'ai_semantic_analysis' => true, // Enable AI semantic analysis (requires AI Engine)
 			'full_analysis' => true, // Enable Full Analysis with Intelligence checks
+			'ai_env' => '', // Which AI of AI Engine to use; empty for its default one
 			'daily_insights' => true,
 			'woocommerce_assistant' => false,
 			'woo_assistant_instructions' => '',
@@ -1719,6 +1728,8 @@ class Meow_MWSEO_Core
 			'check_orphaned_content' => true,
 			'auto_schema_enabled' => false,
 			'breadcrumb_schema' => true,
+			// Off when the site describes its business itself (own snippet, theme, other plugin).
+			'schema_organization' => true,
 			// Organization in the schema graph (empty: the site name and logo are used).
 			'schema_org_name' => '',
 			'schema_org_legal_name' => '',
@@ -1731,6 +1742,16 @@ class Meow_MWSEO_Core
 			'schema_org_tax_id' => '',
 			'schema_org_employees' => '',
 			'schema_org_same_as' => '',
+			// A business type (Restaurant, Store...) makes the Organization a local business with an address.
+			'schema_local_type' => '',
+			'schema_local_street' => '',
+			'schema_local_city' => '',
+			'schema_local_region' => '',
+			'schema_local_postal_code' => '',
+			'schema_local_country' => '',
+			'schema_local_geo' => '',
+			'schema_local_price_range' => '',
+			'schema_local_hours' => [], // Monday => '09:00-12:00, 14:00-18:00'
 			'schema_return_window' => '',
 			'schema_return_countries' => '',
 			'schema_return_fees' => '',
@@ -1756,6 +1777,8 @@ class Meow_MWSEO_Core
 				'page' => 'WebPage',
 				'product' => 'Product',
 			],
+			// Post type => [ property => source ], see Meow_MWSEO_Modules_SchemaTypes.
+			'schema_mappings' => [],
 
 			// Content Comfort Zones
 			'comfort_zone_quick_min' => 150,
@@ -1793,7 +1816,6 @@ class Meow_MWSEO_Core
 
 			// Maintenance & Others
 			'logs' => false,
-			'hide_dashboard_message' => false,
 			'mcp_support' => false,
 		);
 	}
@@ -2107,7 +2129,7 @@ class Meow_MWSEO_Core
 		$prompt = str_replace( '{PRODUCT}',  $params['product'] ?? '',  $prompt );
 		$prompt = str_replace( '{LANGUAGE}', $params['language'], $prompt );
 
-		$response = $mwai->simpleTextQuery( $prompt );
+		$response = $mwai->simpleTextQuery( $prompt, $this->ai_params() );
 
 		// Remove any "```json" or "```" from the response
 		$response = preg_replace( '/^```json\s*/', '', $response );
@@ -2249,13 +2271,56 @@ class Meow_MWSEO_Core
 			}
 		}
 
-		$this->import_yoast_organization();
+		// Canonical URLs, unless one is already set here.
+		$canonical_rows = $wpdb->get_results( "SELECT post_id, meta_value FROM {$wpdb->postmeta}
+			WHERE meta_key = '_yoast_wpseo_canonical' AND meta_value != ''" );
+		foreach ( $canonical_rows as $row ) {
+			if ( !get_post_meta( $row->post_id, '_mwseo_canonical', true ) ) {
+				update_post_meta( $row->post_id, '_mwseo_canonical', esc_url_raw( $row->meta_value ) );
+			}
+		}
+
+		// Pages Yoast was told not to describe as an article, and the other way round.
+		$type_rows = $wpdb->get_results( "SELECT post_id, meta_value FROM {$wpdb->postmeta}
+			WHERE meta_key = '_yoast_wpseo_schema_article_type' AND meta_value != ''" );
+		foreach ( $type_rows as $row ) {
+			$post = get_post( (int) $row->post_id );
+			if ( $post && !get_post_meta( $post->ID, Meow_MWSEO_Modules_Schema::PAGE_TYPE, true ) ) {
+				$this->get_schema_module()->set_page_type( $post, $row->meta_value === 'None' ? 'WebPage' : 'Article' );
+			}
+		}
+
+		$settings = $this->import_yoast_organization() + $this->import_yoast_titles();
 
 		return array(
 			'posts' => count( $posts ),
 			'terms' => $this->import_yoast_terms(),
+			'settings' => $settings,
 			'redirects' => 0,
 		);
+	}
+
+	// The title separator, the default social image, and the title and description of the archives.
+	private function import_yoast_titles() {
+		$titles = get_option( 'wpseo_titles' );
+		if ( !is_array( $titles ) ) {
+			return 0;
+		}
+		$social = (array) get_option( 'wpseo_social', [] );
+		$archives = [];
+		foreach ( get_post_types( [ 'public' => true, 'has_archive' => true ], 'objects' ) as $type ) {
+			$title = (string) ( $titles[ 'title-ptarchive-' . $type->name ] ?? '' );
+			$extra = [ 'pt_plural' => $type->label, 'pt_single' => $type->labels->singular_name, 'page' => '' ];
+			$archives[ $type->name ] = [
+				// Yoast's default ("Projects Archive - Site") says no more than ours.
+				'title' => strpos( $title, '%%pt_plural%% Archive %%page%%' ) === 0 ? '' : $this->yoast_replace_vars( $title, null, null, $extra ),
+				'description' => $this->yoast_replace_vars( $titles[ 'metadesc-ptarchive-' . $type->name ] ?? '', null, null, $extra ),
+			];
+		}
+		return $this->fill_empty_options( [
+			'title_separator' => trim( $this->yoast_replace_vars( 'x %%sep%% x', null ), 'x ' ),
+			'social_networks_default_image' => $social['og_default_image'] ?? '',
+		] ) + $this->fill_archive_seo( $archives );
 	}
 
 	// Yoast's Site Representation (wpseo_titles) and social profiles (wpseo_social), for the
@@ -2263,7 +2328,7 @@ class Meow_MWSEO_Core
 	function import_yoast_organization() {
 		$titles = get_option( 'wpseo_titles' );
 		if ( !is_array( $titles ) || ( $titles['company_or_person'] ?? 'company' ) !== 'company' ) {
-			return;
+			return 0;
 		}
 		$social = (array) get_option( 'wpseo_social', [] );
 		$same_as = array_merge(
@@ -2287,19 +2352,87 @@ class Meow_MWSEO_Core
 			'schema_org_employees' => $titles['org-number-employees'] ?? '',
 			'schema_org_same_as' => implode( "\n", array_filter( array_map( 'esc_url_raw', array_map( 'trim', $same_as ) ) ) ),
 		];
-		$options = $this->get_all_options();
-		$changed = false;
-		foreach ( $map as $key => $value ) {
-			$value = is_scalar( $value ) ? trim( (string) $value ) : '';
-			if ( $value !== '' && trim( (string) ( $options[ $key ] ?? '' ) ) === '' ) {
-				$options[ $key ] = in_array( $key, [ 'schema_org_description', 'schema_org_same_as' ], true ) ? sanitize_textarea_field( $value ) : sanitize_text_field( $value );
-				$changed = true;
-			}
+		$map += $this->yoast_local_business();
+		return $this->fill_empty_options( $map );
+	}
+
+	// Yoast Local SEO (paid) with a single location, from its wpseo_local option.
+	private function yoast_local_business() {
+		$local = get_option( 'wpseo_local' );
+		if ( !is_array( $local ) || empty( $local['location_city'] ) ) {
+			return [];
 		}
-		if ( $changed ) {
+		$get = function ( $key ) use ( $local ) { return is_scalar( $local[ $key ] ?? '' ) ? trim( (string) ( $local[ $key ] ?? '' ) ) : ''; };
+		$hours = [];
+		foreach ( [ 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday' ] as $day ) {
+			$ranges = [];
+			foreach ( [ '', '_second' ] as $second ) {
+				$prefix = 'opening_hours_' . strtolower( $day ) . $second;
+				if ( $second && $get( 'multiple_opening_hours' ) !== 'on' ) continue;
+				if ( preg_match( '/^\d\d:\d\d$/', $get( $prefix . '_from' ) ) && preg_match( '/^\d\d:\d\d$/', $get( $prefix . '_to' ) ) ) {
+					$ranges[] = $get( $prefix . '_from' ) . '-' . $get( $prefix . '_to' );
+				}
+			}
+			if ( $ranges ) $hours[ $day ] = implode( ', ', $ranges );
+		}
+		$geo = [ $get( 'location_coords_lat' ), $get( 'location_coords_long' ) ];
+		return [
+			'schema_local_type' => $get( 'business_type' ) ?: 'LocalBusiness',
+			'schema_local_street' => trim( $get( 'location_address' ) . ' ' . $get( 'location_address_2' ) ),
+			'schema_local_city' => $get( 'location_city' ),
+			'schema_local_region' => $get( 'location_state' ),
+			'schema_local_postal_code' => $get( 'location_zipcode' ),
+			'schema_local_country' => $get( 'location_country' ),
+			'schema_local_geo' => is_numeric( $geo[0] ) && is_numeric( $geo[1] ) ? implode( ', ', $geo ) : '',
+			'schema_local_price_range' => $get( 'location_price_range' ),
+			'schema_local_hours' => $hours,
+		];
+	}
+
+	// For the imports: sets the options still at their default, and returns how many were.
+	function fill_empty_options( $values ) {
+		$options = $this->get_all_options();
+		$defaults = $this->list_options();
+		$count = 0;
+		foreach ( $values as $key => $value ) {
+			$default = $defaults[ $key ] ?? '';
+			if ( is_array( $value ) ) {
+				$value = array_map( 'sanitize_text_field', $value );
+			}
+			else {
+				$value = in_array( $key, [ 'schema_org_description', 'schema_org_same_as' ], true ) ? sanitize_textarea_field( (string) $value ) : sanitize_text_field( (string) $value );
+			}
+			if ( empty( $value ) || $value === $default || ( !empty( $options[ $key ] ) && $options[ $key ] !== $default ) ) {
+				continue;
+			}
+			$options[ $key ] = $value;
+			$count++;
+		}
+		if ( $count ) {
 			$this->update_options( $options );
 		}
+		return $count;
 	}
+
+	// For the imports: post type => [ title, description ], where the archive has none here yet.
+	function fill_archive_seo( $archives ) {
+		$archive_seo = (array) $this->get_option( 'archive_seo', [] );
+		$count = 0;
+		foreach ( $archives as $post_type => $fields ) {
+			foreach ( $fields as $field => $value ) {
+				$value = sanitize_text_field( $value );
+				if ( $value !== '' && empty( $archive_seo[ $post_type ][ $field ] ) ) {
+					$archive_seo[ $post_type ][ $field ] = $value;
+					$count++;
+				}
+			}
+		}
+		if ( $count ) {
+			$this->update_option( 'archive_seo', $archive_seo );
+		}
+		return $count;
+	}
+
 
 	// Yoast keeps term SEO in one option: wpseo_taxonomy_meta[ taxonomy ][ term_id ][ wpseo_title|wpseo_desc ].
 	function import_yoast_terms() {
@@ -2319,7 +2452,11 @@ class Meow_MWSEO_Core
 				$desc = $this->yoast_replace_vars( $meta['wpseo_desc'] ?? '', null, null, $extra );
 				if ( $title !== '' ) update_term_meta( $term->term_id, '_mwseo_title', sanitize_text_field( $title ) );
 				if ( $desc !== '' ) update_term_meta( $term->term_id, '_mwseo_description', sanitize_textarea_field( $desc ) );
-				if ( $title !== '' || $desc !== '' ) $imported++;
+				$noindex = ( $meta['wpseo_noindex'] ?? '' ) === 'noindex';
+				if ( $noindex ) update_term_meta( $term->term_id, '_mwseo_robots', 'noindex' );
+				$image = esc_url_raw( (string) ( $meta['wpseo_opengraph-image'] ?? '' ) );
+				if ( $image !== '' && !get_term_meta( $term->term_id, '_mwseo_social_image', true ) ) update_term_meta( $term->term_id, '_mwseo_social_image', $image );
+				if ( $title !== '' || $desc !== '' || $noindex || $image !== '' ) $imported++;
 			}
 		}
 		return $imported;
@@ -2376,7 +2513,8 @@ class Meow_MWSEO_Core
 		$vars = $extra + $vars;
 		$text = preg_replace_callback( '/%%([a-z0-9_]+)%%/i', function( $m ) use ( $vars ) {
 			$key = strtolower( $m[1] );
-			return isset( $vars[ $key ] ) ? (string) $vars[ $key ] : '';
+			// Names of terms and posts are stored encoded ("Food &amp; Drinks").
+			return isset( $vars[ $key ] ) ? html_entity_decode( (string) $vars[ $key ], ENT_QUOTES | ENT_HTML5, 'UTF-8' ) : '';
 		}, $text );
 
 		// Tidy what dropped variables leave behind: repeated/edge separators and spaces.
@@ -2548,55 +2686,9 @@ class Meow_MWSEO_Core
 	}
 
 	function import_rank_math() {
-		// For all the selected post types, get the _rank_math_title & _rank_math_description and import them to _kiss_seo_title & _kiss_seo_excerpt
-		// TODO: Migrate to _mwseo_title & _mwseo_excerpt
-		$post_types = $this->get_option( 'select_post_types', array( 'post ') );
-		$posts = get_posts( array(
-			'post_type' => $post_types,
-			'posts_per_page' => -1,
-			'meta_query' => array(
-				array(
-					'key' => 'rank_math_title',
-					'compare' => 'EXISTS',
-				),
-				array(
-					'key' => 'rank_math_description',
-					'compare' => 'EXISTS',
-				),
-			),
-		) );
-
-		foreach ( $posts as $post ) {
-
-			$rank_math_title = get_post_meta( $post->ID, 'rank_math_title', true );
-			$rank_math_excerpt = get_post_meta( $post->ID, 'rank_math_description', true );
-			$rank_math_keywords = get_post_meta( $post->ID, 'rank_math_focus_keyword', true );
-
-			if ( !empty( $rank_math_title ) ) {
-				update_post_meta( $post->ID, $this->meta_key_seo_title, $rank_math_title );
-			}
-			if ( !empty( $rank_math_excerpt ) ) {
-				update_post_meta( $post->ID, $this->meta_key_seo_excerpt, $rank_math_excerpt );
-			}
-			if ( !empty( $rank_math_keywords ) ) {
-				$keywords = explode( ',', $rank_math_keywords );
-				$keywords = array_slice( $keywords, 0, 5 );
-				
-				update_post_meta( $post->ID, $this->meta_key_seo_keywords, $keywords );
-			}
-		}
-
-		// Also import Rank Math redirections that aren't already declared in SEO Engine.
-		$redirects = 0;
-		if ( $this->redirects_module ) {
-			$redirects = (int) $this->redirects_module->import_from_rank_math();
-		}
-
-		return array(
-			'posts' => count( $posts ),
-			'redirects' => $redirects,
-		);
+		return ( new Meow_MWSEO_RankMath( $this ) )->import();
 	}
+
 
 	function import_seopress() {
 		$post_types = $this->get_option( 'select_post_types', array( 'post' ) );
@@ -2637,6 +2729,21 @@ class Meow_MWSEO_Core
 			'posts' => count( $posts ),
 			'redirects' => 0,
 		);
+	}
+
+	/**
+	 * Release the in-memory object cache so a long scan stays flat.
+	 *
+	 * wp_cache_supports() (WP 6.1+) has to be consulted first: core's compat shim calls
+	 * _doing_it_wrong() for object cache drop-ins that don't advertise flush_runtime, and
+	 * with WP_DEBUG on that notice can leak into the response body and break the JSON the
+	 * MCP client parses. Such drop-ins simply keep their cache; deleting the entries
+	 * instead would evict them from the persistent cache, which is worse.
+	 */
+	function flush_runtime_cache() {
+		if ( !function_exists( 'wp_cache_flush_runtime' ) ) return;
+		if ( function_exists( 'wp_cache_supports' ) && !wp_cache_supports( 'flush_runtime' ) ) return;
+		wp_cache_flush_runtime();
 	}
 
 	function get_language_name( $locale ) {
@@ -2738,6 +2845,23 @@ class Meow_MWSEO_Core
 		// Escape hatch for setups we don't detect (custom or unsupported
 		// multilingual plugins): return the language AI should write in.
 		return apply_filters( 'mwseo_post_language_name', $name, $post_id, $post_locale );
+	}
+
+	/**
+	 * The name of the site in the language of a page. In wp-admin, WordPress gives the one of the
+	 * admin's language: a French page got the name of the English site in its preview and in the
+	 * titles written by AI.
+	 */
+	function get_site_name( $post_id = 0 ) {
+		$name = get_bloginfo( 'name' );
+		$language = $post_id ? $this->get_post_language_slug( $post_id ) : null;
+		if ( $language && function_exists( 'pll_translate_string' ) ) {
+			$name = pll_translate_string( $name, $language );
+		}
+		else if ( $language && defined( 'ICL_SITEPRESS_VERSION' ) ) {
+			$name = apply_filters( 'wpml_translate_single_string', $name, 'WP', 'Blog Title', $language );
+		}
+		return trim( (string) $name );
 	}
 
 	/**
@@ -2907,13 +3031,16 @@ class Meow_MWSEO_Core
 	#region Sitemap
 
 	function generate_sitemap() {
+		// Not loaded when the sitemap is off, or was off when this request started.
+		$module = $this->sitemap_module ?? new Meow_MWSEO_Sitemap( $this );
 		// Static files would shadow WordPress's own sitemap, so only in custom sitemap mode.
-		if ( !isset( $this->sitemap_module ) || !$this->get_option( 'disable_wp_sitemap', false )
+		if ( !$this->get_option( 'sitemap', false ) || !$this->get_option( 'disable_wp_sitemap', false )
 			|| !$this->get_option( 'sitemap_custom', false ) ) {
+			$module->delete_static_files();
 			return false;
 		}
 
-		return $this->sitemap_module->create_sitemap();
+		return $module->create_sitemap();
 	}
 
 
@@ -3175,8 +3302,8 @@ class Meow_MWSEO_Core
 
 	#region Performance Insights
 
-	function get_speed_and_vitals( $post_id ) {
-		$result = $this->insights_module->get_insights_for_post( $post_id );
+	function get_speed_and_vitals( $post_id, $device = 'mobile' ) {
+		$result = $this->insights_module->get_insights_for_post( $post_id, $device );
 
 		return $result;
 	}
@@ -3444,6 +3571,11 @@ class Meow_MWSEO_Core
 		return $this->pro->search_console->get_quick_wins( $args );
 	}
 
+	function get_gsc_ai_performance( $args = [] ) {
+		if ( !$this->pro || !$this->pro->search_console ) return [ 'success' => false, 'error' => 'Search Console requires Pro.' ];
+		return $this->pro->search_console->get_ai_performance( $args );
+	}
+
 	function get_gsc_top_pages( $args = [] ) {
 		if ( !$this->pro || !$this->pro->search_console ) return [];
 		return $this->pro->search_console->get_top_pages( $args );
@@ -3459,9 +3591,9 @@ class Meow_MWSEO_Core
 		return $this->pro->search_console->get_post_metrics_map( $args );
 	}
 
-	function estimate_gsc_quick_win_potential( $impressions, $position ) {
+	function estimate_gsc_page_gain( $clicks, $impressions, $position ) {
 		if ( !$this->pro || !$this->pro->search_console ) return 0;
-		return $this->pro->search_console->estimate_quick_win_potential( $impressions, $position );
+		return $this->pro->search_console->estimate_page_gain( $clicks, $impressions, $position );
 	}
 
 	function get_gsc_search_breakdown( $args = [] ) {
@@ -3724,6 +3856,58 @@ class Meow_MWSEO_Core
 		}
 	}
 
+	// The AIs set up in AI Engine that have a key, and the one SEO Engine uses.
+	function get_ai_environments() {
+		global $mwai_core;
+		if ( empty( $mwai_core ) ) {
+			return [];
+		}
+		$default = $mwai_core->get_option( 'ai_default_env' );
+		$envs = array_values( array_filter( (array) $mwai_core->get_option( 'ai_envs' ), function( $env ) { return !empty( $env['apikey'] ); } ) );
+		$chosen = $this->get_option( 'ai_env', '' );
+		$chosen = in_array( $chosen, array_column( $envs, 'id' ), true ) ? $chosen : $default;
+		return array_map( function( $env ) use ( $default, $chosen ) {
+			return [ 'id' => $env['id'], 'name' => $env['name'] ?? $env['type'], 'type' => $env['type'], 'is_default' => $env['id'] === $default, 'is_chosen' => $env['id'] === $chosen ];
+		}, $envs );
+	}
+
+	// Goes with every text we ask to AI Engine. Its default AI also has its own models for quick
+	// answers and JSON: they are kept, and only another AI has to be named, with one of its models.
+	function ai_params( $quick = false ) {
+		static $model = [];
+		$params = [ 'scope' => 'seo' ];
+		$env = $this->get_option( 'ai_env', '' );
+		global $mwai_core;
+		if ( $env === '' || empty( $mwai_core ) || $env === $mwai_core->get_option( 'ai_default_env' ) || !in_array( $env, array_column( $this->get_ai_environments(), 'id' ), true ) ) {
+			return $params;
+		}
+		$key = $quick ? "$env:quick" : $env;
+		$model[$key] = $model[$key] ?? $this->pick_ai_model( $env, $quick );
+		return $model[$key] === '' ? $params : $params + [ 'envId' => $env, 'model' => $model[$key] ];
+	}
+
+	// The first model listed is usually the flagship, up to 80 times the price of a small one: checking
+	// a whole site with it is a bad surprise. So the first at an everyday price, or a small one for the
+	// quick checks. Prices are per million tokens of answer; without prices, it is the first model.
+	private function pick_ai_model( $env, $quick ) {
+		global $mwai_core;
+		if ( $quick && $mwai_core->get_option( 'ai_fast_default_env' ) === $env && $mwai_core->get_option( 'ai_fast_default_model' ) ) {
+			return $mwai_core->get_option( 'ai_fast_default_model' );
+		}
+		$chat = array_filter( (array) Meow_MWAI_Engines_Factory::get( $mwai_core, $env )->get_models(), function( $m ) { return in_array( 'chat', $m['tags'] ?? [], true ); } );
+		$models = array_filter( $chat, function( $m ) { return !in_array( 'deprecated', $m['tags'], true ); } ) ?: $chat;
+		foreach ( $quick ? [ 1, 15 ] : [ 15 ] as $max ) {
+			foreach ( $models as $m ) {
+				$out = is_array( $m['price'] ?? null ) ? $m['price']['out'] ?? 0 : $m['price'] ?? 0;
+				$price = round( (float) $out * ( $m['unit'] ?? 1 / 1000000 ) * 1000000, 4 );
+				if ( $price > 0 && $price <= $max ) {
+					return $m['model'];
+				}
+			}
+		}
+		return reset( $models )['model'] ?? '';
+	}
+
 	function run_daily_insight() {
 		if ( !class_exists( 'Meow_MWAI_Core' ) ) {
 			return;
@@ -3740,7 +3924,7 @@ class Meow_MWSEO_Core
 	}
 
 	/**
-	 * Asks AI Engine for 2-3 tips about the 20 lowest-scoring posts, stores them, and returns
+	 * Asks AI Engine for the message of the day about low-scoring posts, stores it, and returns
 	 * [ text, generated_at, generated_at_ts ] or a WP_Error. Used by the cron and by Refresh.
 	 */
 	function generate_daily_insight() {
@@ -3750,10 +3934,10 @@ class Meow_MWSEO_Core
 		try {
 			global $mwai;
 
-			// Get the 20 posts with worst scores
+			// The posts with the worst scores. The 20 people visit the most are kept: that is where work pays off.
 			$args = array(
 				'post_type' => $this->get_option( 'select_post_types', ['post'] ),
-				'posts_per_page' => 20,
+				'posts_per_page' => 100,
 				'orderby' => 'meta_value_num',
 				'order' => 'ASC',
 				'meta_key' => '_mwseo_score',
@@ -3776,6 +3960,10 @@ class Meow_MWSEO_Core
 			if ( empty( $posts ) ) {
 				return new WP_Error( 'no_posts', 'No analyzed posts found.', 404 );
 			}
+
+			$visits = $this->get_posts_visitor_totals( wp_list_pluck( $posts, 'ID' ), 30 );
+			usort( $posts, function ( $a, $b ) use ( $visits ) { return ( $visits[$b->ID] ?? 0 ) <=> ( $visits[$a->ID] ?? 0 ); } );
+			$posts = array_slice( $posts, 0, 20 );
 
 			// Prime meta cache
 			$post_ids = wp_list_pluck( $posts, 'ID' );
@@ -3801,13 +3989,14 @@ class Meow_MWSEO_Core
 				$posts_data[] = [
 					'title' => $post->post_title,
 					'score' => $score,
+					'visits' => $visits[$post->ID] ?? 0,
 					'issues' => $issues,
 					'edit_link' => $edit_link
 				];
 			}
 
 			// Create AI prompt
-			$prompt = "You are an SEO consultant. Below are the 20 posts with the lowest SEO scores from a website. Each post has a score (0-100), a list of SEO issues, and an edit link.\n\n";
+			$prompt = "You are an SEO consultant. Below are posts of a website with a low SEO score. Each post has a score (0-100), its visits in the last 30 days when known, a list of SEO issues, and an edit link.\n\n";
 
 			foreach ( $posts_data as $idx => $data ) {
 				$prompt .= sprintf(
@@ -3816,19 +4005,22 @@ class Meow_MWSEO_Core
 					$data['title'],
 					$data['score']
 				);
+				if ( $data['visits'] ) {
+					$prompt .= 'Visits: ' . (int) $data['visits'] . "\n";
+				}
 				if ( !empty( $data['issues'] ) ) {
 					$prompt .= "Issues: " . implode( ', ', $data['issues'] ) . "\n";
 				}
 				$prompt .= "Edit link: " . $data['edit_link'] . "\n\n";
 			}
 
-			$prompt .= "Based on these posts, write TWO short paragraphs:\n\n";
-			$prompt .= "Paragraph 1: Start with a friendly greeting (Hi, Hello, Hey). Address the user directly (you, your). Identify the 2-3 main SEO issues affecting these posts and quick fixes. Be specific and actionable. Keep it under 3 sentences.\n\n";
-			$prompt .= "Paragraph 2: Give 3 specific examples using short references. For each, create a markdown link using a brief topic/keyword from the title (2-4 words max), not the full title. Format: 'the posts about [topic](edit_link), [topic](edit_link), and [topic](edit_link)'. Keep it under 2 sentences.\n\n";
-			$prompt .= "Use markdown for **bold** emphasis on issue names. Keep the tone friendly, personal, and encouraging. Address the user directly throughout. Total length: 5 sentences maximum across both paragraphs.";
+			$prompt .= "Write the message of the day for the owner of this site, who does not know SEO words. ";
+			$prompt .= "Two short sentences, 40 words at most: name one page that is worth improving and what is wrong with it, then what that would bring. ";
+			$prompt .= "Write the name of that page as a markdown link to its edit link, like [name](edit link). It is the only link. ";
+			$prompt .= "Prefer a page with visits. No greeting, no list, no bold, no dash. Be concrete, warm and calm. Never invent a number. Write in " . ( $this->get_language_name( get_locale() ) ?: 'English' ) . ".";
 
 			// Get AI response
-			$insight_text = $mwai->simpleTextQuery( $prompt, [ 'scope' => 'seo' ] );
+			$insight_text = $mwai->simpleTextQuery( $prompt, $this->ai_params() );
 
 			$now = current_time( 'mysql' );
 			$this->update_option( 'daily_insight_text', $insight_text );

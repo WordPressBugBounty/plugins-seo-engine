@@ -4,7 +4,7 @@ Tags: seo, ai-seo, schema, sitemap, mcp
 Donate link: https://www.patreon.com/meowapps
 Requires at least: 6.0
 Tested up to: 7.2
-Stable tag: 1.0.9
+Stable tag: 1.1.1
 Requires PHP: 8.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -136,6 +136,7 @@ Add a brand, describe it, and let AI draft the buyer-intent questions to track (
 * The competitors recommended alongside you, so you know who you're up against
 * Sentiment — how positively each assistant talks about you
 * The full transcripts behind every result, so nothing is a black box
+* A warning when an assistant confuses you with another product of the same name
 
 **How it works:**
 
@@ -144,7 +145,7 @@ Add a brand, describe it, and let AI draft the buyer-intent questions to track (
 * Scans run from your browser, one question per provider at a time, so nothing times out
 * Every result records the exact model used, and the whole history is queryable over MCP
 
-Scans ask each provider directly, so they measure what the models already know about you from training rather than a live web search — which is what an assistant answers from memory.
+By default, scans measure what the models already know about you from training. Turn on Web search to have OpenAI and Claude search the web first, and record the pages they cite. Gemini is always asked from memory, as Google does not allow its search answers to be analyzed.
 
 == 🚦 Redirections & 404 ==
 
@@ -216,7 +217,7 @@ Referral spam and junk analytics rows are filtered out automatically, so the num
 == Pro Features ==
 
 * Magic Fix
-* Search Console Insights (per-post search data, quick wins, opportunity views)
+* Search Console Insights (per-post search data, quick wins, opportunity views, clicks and impressions from AI Overviews and AI Mode)
 * Content Intelligence (AI checks for originality, completeness, readability)
 * WooCommerce AI
 * Priority Support
@@ -299,6 +300,38 @@ No. The Redirections & 404 module handles URL redirects (301, 302, 307, 308, 410
 Yes, and it is fully automatic. When you publish or update a post, SEO Engine instantly notifies Bing, Yandex, Naver and every IndexNow-compatible engine, so your content gets crawled right away instead of waiting. The verification key is generated and served for you; there is nothing to configure. Note that Google does not use IndexNow and keeps reading your sitemap instead.
 
 == Changelog ==
+
+= 1.1.1 (2026/12/24) =
+* Add: Write titles and descriptions for many pages at once with AI, based on what people really search.
+* Add: History list of your changes with the visits they brought and a button to revert them.
+* Add: New Google, AI assistants, Visitors and Speed screens in the settings.
+* Update: Content shows the list of pages to work on again, with what each page brings and its issues folded.
+* Update: Dashboard shows traffic first, plus pictures and before and after numbers for pages going up and down.
+* Update: Renamed Results to Metrics and Your changes to History, and replaced the second row of tabs and the Content filters with a slim bar of icons.
+* Update: Every page of the site loads lighter.
+* Fix: Pages missing in the Google lists, and Google numbers missing for the other domains of a site.
+* Fix: Site name on translated pages.
+* Fix: Content filters no longer move while loading.
+
+= 1.1.0 (2026/12/23) =
+* Add: Schema: schema type per post type (Event, Recipe, Course, Job posting, Local business) filled from custom fields, with a live preview on a real post.
+* Add: Schema: Local Business settings with opening hours and a Google Maps link, plus a switch to turn off the Organization.
+* Add: Content: rich result type per page, with its Rank Math and Yoast import.
+* Add: MCP: tools to set SEO titles and descriptions in bulk, and to list, add, update and delete redirects.
+* Add: Search Console: Google AI Overviews and AI Mode numbers, in the tab and in MCP.
+* Add: AI Visibility: hint when an AI confuses your brand with a namesake.
+* Add: Redirects: mwseo_manage_redirects capability, with a filter, so non-administrators get a screen with only redirects and 404s.
+* Add: Content: sorting by visitors and by AI robots, search by several words including Japanese, and dates on the issue counts.
+* Update: Admin redesigned around five tabs (Dashboard, Content, Results, Redirects, Settings), with a search bar, a guided setup including AI Engine, and a panel to improve each page.
+* Update: Checks: choice of the AI to use, quick checks keep their AI results and use a cheaper model, and bulk scans have a time limit.
+* Update: Rank Math and Yoast imports carry over much more.
+* Update: AI Visibility: web search is no longer used with Gemini, as Google's terms don't allow analyzing its answers.
+* Fix: Schema: products on backorder now say BackOrder instead of InStock (thanks Sergio).
+* Fix: Redirects: warning when a target is itself redirected, and loop when a page went back to its previous slug.
+* Fix: Backslashes lost in titles and descriptions, pause between checks far too short, pages of some post types not opening, and button labels in the brand and robots windows.
+* 🎵 Discuss with others about Seo Engine on [the Discord](https://discord.gg/bHDGh38).
+* 🌴 Keep us motivated with [a little review here](https://wordpress.org/support/plugin/seo-engine/reviews/). Thank you!
+* 🥰 If you want to help us, check our [Patreon](https://www.patreon.com/meowapps). Thank you!
 
 = 1.0.9 (2026/12/17) =
 * Add: 404 log: suggested target page for each broken link, and vulnerability scanner hits now hidden.

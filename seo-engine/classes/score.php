@@ -9,6 +9,10 @@ class Meow_MWSEO_Score {
 	// Bumped whenever the score caches are cleared; see cache_version().
 	const CACHE_VERSION_OPTION = 'mwseo_score_cache_version';
 
+	// From this score on, a page is in good shape: "Great" or "Excellent". A small detail left to
+	// improve doesn't make it a page to fix. Keep in sync with GOOD_SCORE in scoreBands.js.
+	const GOOD_SCORE = 75;
+
 	private $core;
 	private $options;
 	private $ai_enabled = false;
@@ -172,7 +176,7 @@ class Meow_MWSEO_Score {
 			return $seo_title;
 		}
 
-		return $post->post_title . " | " . trim( get_bloginfo( 'name' ) );
+		return $post->post_title . " | " . $this->core->get_site_name( $post->ID );
 	}
 
 	/**
@@ -363,7 +367,7 @@ class Meow_MWSEO_Score {
 			// Generate summary and detect intent
 			$summary_prompt = "Analyze this content and provide:\n1. A one-sentence summary (max 90 chars)\n2. Content intent (choose one: QuickAnswer, Guide, HowTo, Product, Local, News, or General)\n3. Key entities/topics (max 5)\n\nTitle: {$analysis['title']}\nContent: " . $this->truncate_at_sentence( $analysis['content'], 1000 ) . "\n\nRespond in JSON format: {\"summary\": \"...\", \"intent\": \"...\", \"entities\": [...], \"confidence\": 0.0-1.0}";
 
-			$response = $mwai->simpleTextQuery( $summary_prompt );
+			$response = $mwai->simpleTextQuery( $summary_prompt, $this->core->ai_params() );
 
 			// Remove markdown code blocks if present
 			$response = preg_replace( '/```json\s*/', '', $response );
@@ -456,7 +460,7 @@ class Meow_MWSEO_Score {
 		try {
 			$prompt = "Rate how well this title matches the main topic and content (0.0 to 1.0):\n\nTitle: {$analysis['title']}\n\nContent preview: " . $this->truncate_at_sentence( $analysis['content'], 1000 ) . "\n\nRate from 0.0 (completely unrelated) to 1.0 (perfectly aligned). Be generous - if the title accurately describes what the content is about, give 0.9 or higher. Only give low scores if the title is misleading or about a different topic. Respond with ONLY a number.";
 
-			$result = $mwai->simpleFastTextQuery( $prompt );
+			$result = $mwai->simpleFastTextQuery( $prompt, $this->core->ai_params( true ) );
 			$score = floatval( trim( $result ) );
 
 
@@ -518,17 +522,17 @@ class Meow_MWSEO_Score {
 		$text = preg_replace( '/\s+/', ' ', $text );
 
 		// Limit to approximately 150 characters to ensure complete sentences
-		if ( strlen( $text ) > 150 ) {
-			$text = substr( $text, 0, 150 );
+		if ( mb_strlen( $text ) > 150 ) {
+			$text = mb_substr( $text, 0, 150 );
 			// Try to cut at last period
-			$last_period = strrpos( $text, '.' );
+			$last_period = mb_strrpos( $text, '.' );
 			if ( $last_period !== false && $last_period > 80 ) {
-				$text = substr( $text, 0, $last_period + 1 );
+				$text = mb_substr( $text, 0, $last_period + 1 );
 			} else {
 				// Try to cut at last comma
-				$last_comma = strrpos( $text, ',' );
+				$last_comma = mb_strrpos( $text, ',' );
 				if ( $last_comma !== false && $last_comma > 80 ) {
-					$text = substr( $text, 0, $last_comma ) . '...';
+					$text = mb_substr( $text, 0, $last_comma ) . '...';
 				} else {
 					$text .= '...';
 				}
@@ -580,7 +584,7 @@ class Meow_MWSEO_Score {
 
 			$prompt = "Grammar check. Score 0-100. Only flag clear mistakes: misspellings, broken syntax, wrong conjugations, missing words. Ignore stylistic choices, hyphenation preferences, word choice opinions, and formatting. The text may be truncated — do NOT flag the last sentence as incomplete. If < 80, list 2 issues max (e.g., 'Typo: teh→the'). Very brief.\n\nText:\n{$content_sample}\n\nJSON: {\"score\": X, \"feedback\": \"...\"}";
 
-			$response = $mwai->simpleFastTextQuery( $prompt );
+			$response = $mwai->simpleFastTextQuery( $prompt, $this->core->ai_params( true ) );
 			$response = trim( $response );
 
 			// Remove markdown code blocks if present
@@ -640,7 +644,7 @@ class Meow_MWSEO_Score {
 				. "If < 70, give one sentence of feedback naming the specific weakness (commodity framing, missing personal angle, AI-template phrases, etc).\n\n"
 				. "Text:\n{$content_sample}\n\nJSON: {\"score\": X, \"feedback\": \"...\"}";
 
-			$response = $mwai->simpleFastTextQuery( $prompt );
+			$response = $mwai->simpleFastTextQuery( $prompt, $this->core->ai_params( true ) );
 			$response = trim( $response );
 
 			// Remove markdown code blocks if present
@@ -688,7 +692,7 @@ class Meow_MWSEO_Score {
 
 			$prompt = "Personality check. Score 0-100. If < 70, list 2 suggestions max. Very brief.\n\nText:\n{$content_sample}\n\nJSON: {\"score\": X, \"feedback\": \"...\"}";
 
-			$response = $mwai->simpleFastTextQuery( $prompt );
+			$response = $mwai->simpleFastTextQuery( $prompt, $this->core->ai_params( true ) );
 			$response = trim( $response );
 
 			// Remove markdown code blocks if present
@@ -748,7 +752,7 @@ class Meow_MWSEO_Score {
 
 			$prompt = "Analyze this HTML content structure. Rate from 0-100. Only penalize real problems:\n\n- Wall of text: no paragraphs or headings at all\n- Extremely long paragraphs (300+ words without a break)\n- Completely missing subheadings in long content (1000+ words)\n\nDo NOT penalize:\n- Articles that use normal paragraph lengths (even 100-200 words)\n- Content without bullet lists (lists are not required)\n- Literary, editorial, or photo-essay writing styles\n- Content that simply has fewer headings if paragraphs are reasonable\n\nMost well-structured articles should score 80+. Only give below 60 for genuinely hard-to-read walls of text.\n\nHTML:\n{$content_sample}\n\nRespond with ONLY a number between 0 and 100.";
 
-			$result = $mwai->simpleFastTextQuery( $prompt );
+			$result = $mwai->simpleFastTextQuery( $prompt, $this->core->ai_params( true ) );
 			$result = trim( $result );
 
 			$score = intval( $result );
@@ -807,7 +811,7 @@ class Meow_MWSEO_Score {
 				$content_sample = mb_substr( $content, 0, 1500, 'UTF-8' );
 				$baseline = $feedback ? "Specific issues found: {$feedback}" : '';
 				$prompt = "Suggest one concrete way to improve this post's structure or sentence clarity for human readers. One sentence. {$baseline}\n\nText:\n{$content_sample}";
-				$response = $mwai->simpleFastTextQuery( $prompt );
+				$response = $mwai->simpleFastTextQuery( $prompt, $this->core->ai_params( true ) );
 				$ai_line = trim( $response );
 				if ( $ai_line !== '' ) {
 					$feedback = $this->format_ai_feedback( trim( ( $feedback ? $feedback . ' ' : '' ) . $ai_line ) );
@@ -852,7 +856,7 @@ class Meow_MWSEO_Score {
 
 			$prompt = "Judge whether this post covers what a reader searching for '{$title}' would expect. Score 0-100.{$note} Be generous: a post that delivers on its title is 85 or higher. Go below 80 only if an essential subtopic is genuinely absent, not merely short. If coverage is fine, return an empty feedback string - do not invent gaps. Otherwise name at most 2 truly missing subtopics in one short sentence.\n\nContent:\n{$content_sample}\n\nJSON: {\"score\": X, \"feedback\": \"...\"}";
 
-			$response = $mwai->simpleTextQuery( $prompt, [ 'scope' => 'seo' ] );
+			$response = $mwai->simpleTextQuery( $prompt, $this->core->ai_params() );
 			$response = trim( $response );
 
 			// Remove markdown code blocks if present
@@ -1689,13 +1693,24 @@ class Meow_MWSEO_Score {
 	}
 
 	/**
+	 * The tests a page fails, from its stored analysis. The one rule behind every count and list by problem.
+	 */
+	public function failing_tests( $analysis ) {
+		$tests = is_array( $analysis ) && isset( $analysis['tests'] ) ? (array) $analysis['tests'] : [];
+		return array_keys( array_filter( $tests, function( $score ) {
+			return is_numeric( $score ) && $score < 70;
+		} ) );
+	}
+
+	/**
 	 * Site-wide aggregation of failing tests across already-analyzed posts.
 	 * Shared by the MCP get_issues tool and the /aggregate_issues REST endpoint so
 	 * both stay in sync. Reuses the applied penalties already stored per post
 	 * (_mwseo_analysis['penalties']) so projected score lift needs no recompute.
 	 *
 	 * @param array $args { post_type[], status, language, sample_size }
-	 * @return array { posts_scanned, posts_with_issues, average_score, sample_size, top_failing_tests[] }
+	 * @return array { posts_scanned, posts_with_issues (one problem or more), posts_to_improve (under GOOD_SCORE), average_score, sample_size, oldest_analyzed,
+	 *                 posts_changed_since_scan, top_failing_tests[] }
 	 */
 	public function aggregate_issues( $args = [] ) {
 		global $wpdb;
@@ -1714,8 +1729,11 @@ class Meow_MWSEO_Score {
 			'no_found_rows'  => true,
 			'orderby'        => 'ID',
 			'order'          => 'DESC',
-			// Only posts that have actually been analyzed.
-			'meta_query'     => [ [ 'key' => '_mwseo_analysis', 'compare' => 'EXISTS' ] ],
+			// Only posts that have actually been analyzed, and that nobody asked to leave alone.
+			'meta_query'     => [
+				[ 'key' => '_mwseo_analysis', 'compare' => 'EXISTS' ],
+				[ 'relation' => 'OR', [ 'key' => '_mwseo_status', 'compare' => 'NOT EXISTS' ], [ 'key' => '_mwseo_status', 'value' => 'skip', 'compare' => '!=' ] ],
+			],
 		];
 		$query_args = $this->core->apply_language_filter( $query_args, $lang );
 
@@ -1726,16 +1744,22 @@ class Meow_MWSEO_Score {
 		$test_data     = [];
 		$posts_scanned = 0;
 		$posts_with_issues = 0;
+		$posts_to_improve = 0;
 		$score_sum     = 0;
 		$last_analyzed = 0;
+		$oldest_analyzed = 0;
+		$posts_changed = 0;
 		$distribution  = [ 'excellent' => 0, 'great' => 0, 'fine' => 0, 'poor' => 0, 'weak' => 0 ];
 
-		if ( !empty( $ids ) ) {
-			$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+		// Every admin screen asks for these counts: in small batches, as thousands of analyses at once
+		// are too much for a site with 128 MB of memory.
+		foreach ( array_chunk( $ids, 250 ) as $chunk ) {
+			$placeholders = implode( ',', array_fill( 0, count( $chunk ), '%d' ) );
 			$rows = $wpdb->get_results( $wpdb->prepare(
-				"SELECT post_id, meta_value FROM {$wpdb->postmeta}
-				 WHERE meta_key = '_mwseo_analysis' AND post_id IN ($placeholders)",
-				$ids
+				"SELECT pm.post_id, pm.meta_value, p.post_modified_gmt FROM {$wpdb->postmeta} pm
+				 INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id
+				 WHERE pm.meta_key = '_mwseo_analysis' AND pm.post_id IN ($placeholders)",
+				$chunk
 			) );
 
 			foreach ( $rows as $row ) {
@@ -1743,7 +1767,12 @@ class Meow_MWSEO_Score {
 				if ( !is_array( $analysis ) || !isset( $analysis['tests'] ) ) continue;
 
 				$posts_scanned++;
-				if ( isset( $analysis['timestamp'] ) ) $last_analyzed = max( $last_analyzed, (int) $analysis['timestamp'] );
+				$scanned_at = isset( $analysis['timestamp'] ) ? (int) $analysis['timestamp'] : 0;
+				if ( $scanned_at ) {
+					$last_analyzed = max( $last_analyzed, $scanned_at );
+					$oldest_analyzed = $oldest_analyzed ? min( $oldest_analyzed, $scanned_at ) : $scanned_at;
+				}
+				if ( strtotime( $row->post_modified_gmt . ' UTC' ) > $scanned_at ) $posts_changed++;
 				$overall = isset( $analysis['overall'] ) ? (float) $analysis['overall'] : 0;
 				$score_sum += $overall;
 				if ( $overall >= 90 )      $distribution['excellent']++;
@@ -1754,8 +1783,8 @@ class Meow_MWSEO_Score {
 				$applied = ( isset( $analysis['penalties'] ) && is_array( $analysis['penalties'] ) ) ? $analysis['penalties'] : [];
 				$had_issue = false;
 
-				foreach ( $analysis['tests'] as $test_name => $score ) {
-					if ( $score === 'NA' || !is_numeric( $score ) || $score >= 70 ) continue;
+				foreach ( $this->failing_tests( $analysis ) as $test_name ) {
+					$score = $analysis['tests'][ $test_name ];
 					$had_issue = true;
 					$severity = $score < 40 ? 'high' : 'medium';
 
@@ -1765,6 +1794,7 @@ class Meow_MWSEO_Score {
 							'count'               => 0,
 							'high'                => 0,
 							'medium'              => 0,
+							'oldest_analyzed'     => null,
 							'sample_post_ids'     => [],
 							'sum_applied_penalty' => 0.0,
 							'tier'                => $tiers[ $test_name ] ?? 'manual',
@@ -1772,6 +1802,9 @@ class Meow_MWSEO_Score {
 					}
 					$test_data[ $test_name ]['count']++;
 					$test_data[ $test_name ][ $severity ]++;
+					if ( $scanned_at ) {
+						$test_data[ $test_name ]['oldest_analyzed'] = min( $test_data[ $test_name ]['oldest_analyzed'] ?? $scanned_at, $scanned_at );
+					}
 					if ( count( $test_data[ $test_name ]['sample_post_ids'] ) < 5 ) {
 						$test_data[ $test_name ]['sample_post_ids'][] = (int) $row->post_id;
 					}
@@ -1782,6 +1815,7 @@ class Meow_MWSEO_Score {
 				}
 
 				if ( $had_issue ) $posts_with_issues++;
+				if ( (int) $overall < self::GOOD_SCORE ) $posts_to_improve++;
 			}
 		}
 
@@ -1811,9 +1845,12 @@ class Meow_MWSEO_Score {
 			'posts_scanned'     => $posts_scanned,
 			'posts_total'       => $posts_total,
 			'posts_with_issues' => $posts_with_issues,
+			'posts_to_improve'  => $posts_to_improve,
 			'total_issues'      => $total_issues,
 			'average_score'     => $posts_scanned > 0 ? round( $score_sum / $posts_scanned, 1 ) : 0,
 			'last_analyzed'     => $last_analyzed ?: null,
+			'oldest_analyzed'   => $oldest_analyzed ?: null,
+			'posts_changed_since_scan' => $posts_changed,
 			'distribution'      => $distribution,
 			'sample_size'       => $sample_size,
 			'top_failing_tests' => array_values( $test_data ),
@@ -1844,7 +1881,10 @@ class Meow_MWSEO_Score {
 			'no_found_rows'  => true,
 			'orderby'        => 'ID',
 			'order'          => 'DESC',
-			'meta_query'     => [ [ 'key' => '_mwseo_analysis', 'compare' => 'EXISTS' ] ],
+			'meta_query'     => [
+				[ 'key' => '_mwseo_analysis', 'compare' => 'EXISTS' ],
+				[ 'relation' => 'OR', [ 'key' => '_mwseo_status', 'compare' => 'NOT EXISTS' ], [ 'key' => '_mwseo_status', 'value' => 'skip', 'compare' => '!=' ] ],
+			],
 		];
 		$query_args = $this->core->apply_language_filter( $query_args, $lang );
 
@@ -2094,7 +2134,7 @@ class Meow_MWSEO_Score {
 		$steps = [];
 
 		// Optional AI checks based on settings
-		if ( $this->core->get_option( 'check_semantic_alignment', false ) ) {
+		if ( $this->core->get_option( 'ai_detect_intent', true ) || $this->core->get_option( 'check_semantic_alignment', false ) ) {
 			$steps[] = 'summary'; // Includes intent, entities, semantic alignment
 		}
 		if ( $this->core->get_option( 'check_grammar_typos', false ) ) {
@@ -2198,7 +2238,7 @@ class Meow_MWSEO_Score {
 
 		$summary_prompt = "Analyze this content and provide:\n1. A one-sentence summary (max 90 chars)\n2. Content intent (choose one: QuickAnswer, Guide, HowTo, Product, Local, News, or General)\n3. Key entities/topics (max 5)\n\nTitle: {$analysis['title']}\nContent: " . $this->truncate_at_sentence( $analysis['content'], 1000 ) . "\n\nRespond in JSON format: {\"summary\": \"...\", \"intent\": \"...\", \"entities\": [...], \"confidence\": 0.0-1.0}";
 
-		$response = $mwai->simpleTextQuery( $summary_prompt, [ 'scope' => 'seo' ] );
+		$response = $mwai->simpleTextQuery( $summary_prompt, $this->core->ai_params() );
 
 		// Remove markdown code blocks if present
 		$response = preg_replace( '/```json\s*/', '', $response );

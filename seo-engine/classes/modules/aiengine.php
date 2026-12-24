@@ -14,10 +14,9 @@ class Meow_MWSEO_Modules_AIEngine
 	}
 
 	public function mwai_seo_stats( $stats ) {
-		// Only offered when the robots.txt editor is actually enabled; AI Engine
-		// falls back to a plain "View" link on the served /robots.txt otherwise.
-		$robots_url = $this->core->get_option( 'robot_editor', false )
-			? admin_url( 'admin.php?page=mwseo_settings&nekoTab=settings&section=technical' )
+		// AI Engine falls back to a plain "View" link on the served /robots.txt without it.
+		$robots_url = $this->core->get_option( 'technical_seo', false )
+			? admin_url( 'admin.php?page=mwseo_settings&nekoTab=settings&section=robot_editor' )
 			: null;
 		return array(
 			'provider' => array(
@@ -73,14 +72,11 @@ class Meow_MWSEO_Modules_AIEngine
 		// visit tracking, a separate table (see analytics.php init vs track_visit).
 		$tracking = $this->core->get_option( 'bots_track', false );
 		if ( !$tracking ) {
-			// The Track toggle lives in the Traffic Analytics settings section, which is
-			// only reachable when the Analytics module is on; otherwise land on Modules.
-			$section = $this->core->get_option( 'analytics', false ) ? 'analytics' : 'modules';
 			return $this->tile( $label, array(
 				'reason' => 'tracking_off',
 				'action' => array(
 					'label' => __( 'Enable tracking', 'seo-engine' ),
-					'url' => admin_url( 'admin.php?page=mwseo_settings&nekoTab=settings&section=' . $section ),
+					'url' => admin_url( 'admin.php?page=mwseo_settings&nekoTab=settings&section=bots_track' ),
 				),
 			) );
 		}
@@ -114,7 +110,7 @@ class Meow_MWSEO_Modules_AIEngine
 				'reason' => 'disabled',
 				'action' => array(
 					'label' => __( 'Enable AI Visibility', 'seo-engine' ),
-					'url' => admin_url( 'admin.php?page=mwseo_settings&nekoTab=settings&section=modules' ),
+					'url' => admin_url( 'admin.php?page=mwseo_settings&nekoTab=settings&section=ai_visibility' ),
 				),
 			) );
 		}
@@ -141,12 +137,11 @@ class Meow_MWSEO_Modules_AIEngine
 	private function tile_top_ai_bots() {
 		$label = __( 'Top AI bots', 'seo-engine' );
 		if ( !$this->core->get_option( 'bots_track', false ) ) {
-			$section = $this->core->get_option( 'analytics', false ) ? 'analytics' : 'modules';
 			return $this->tile( $label, array(
 				'reason' => 'tracking_off',
 				'action' => array(
 					'label' => __( 'Enable tracking', 'seo-engine' ),
-					'url' => admin_url( 'admin.php?page=mwseo_settings&nekoTab=settings&section=' . $section ),
+					'url' => admin_url( 'admin.php?page=mwseo_settings&nekoTab=settings&section=bots_track' ),
 				),
 			) );
 		}

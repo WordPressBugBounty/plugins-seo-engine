@@ -11,10 +11,12 @@ class Meow_MWSEO_Modules_Schema
 
 	private $core = null;
 	private $schema_enabled = false;
+	public $types = null;
 
 	public function __construct( $core )
 	{
 		$this->core = $core;
+		$this->types = new Meow_MWSEO_Modules_SchemaTypes( $core );
 		$this->init();
 	}
 
@@ -57,7 +59,11 @@ class Meow_MWSEO_Modules_Schema
 		if ( !$this->core->should_render_frontend_meta() ) {
 			return;
 		}
-		$graph = apply_filters( 'mwseo_schema_graph', $this->build_graph() );
+		$graph = $this->build_graph();
+		if ( !$this->core->get_option( 'schema_organization', true ) ) {
+			$graph = $this->without_organization( $graph );
+		}
+		$graph = apply_filters( 'mwseo_schema_graph', $graph );
 		$graph = array_values( array_filter( (array) $graph ) );
 		if ( empty( $graph ) ) {
 			return;
@@ -94,6 +100,22 @@ class Meow_MWSEO_Modules_Schema
 			unset( $node['@context'] );
 		}
 		return $node;
+	}
+
+	// Leaves out the Organization and what points to it (publisher, seller, about).
+	private function without_organization( $value )
+	{
+		foreach ( $value as $key => $item ) {
+			if ( !is_array( $item ) ) {
+				continue;
+			}
+			if ( ( $item['@id'] ?? '' ) === $this->id( 'organization' ) ) {
+				unset( $value[ $key ] );
+				continue;
+			}
+			$value[ $key ] = $this->without_organization( $item );
+		}
+		return $value;
 	}
 
 	private function build_graph()
@@ -153,7 +175,8 @@ class Meow_MWSEO_Modules_Schema
 					$webpage['mainEntity'] = $faq['mainEntity'];
 				}
 			}
-			switch ( $this->get_schema_type( $post ) ) {
+			$type = $this->get_schema_type( $post );
+			switch ( $type ) {
 				case 'Product':
 					$main = $this->product_node( $post, $page_id );
 					// The page of one product: Yoast and Google call it an ItemPage.
@@ -164,6 +187,13 @@ class Meow_MWSEO_Modules_Schema
 				case 'Article':
 					$main = $this->article_node( $post, $page_id, $image ? $page['url'] . '#primaryimage' : null );
 					break;
+				default:
+					// Custom fields don't have the content's password form: nothing until it is entered.
+					if ( $this->types->handles( $type ) && !post_password_required( $post ) ) {
+						$built = $this->types->build( $post, $type, $this->get_mapping( $post, $type ), $page_id );
+						// Without its required properties, Google reports an error on the page: better none.
+						$main = empty( $built['missing'] ) ? $built['node'] : null;
+					}
 			}
 			$webpage = $this->filtered( 'mwseo_schema_webpage', $webpage, $post );
 		}
@@ -203,8 +233,60 @@ class Meow_MWSEO_Modules_Schema
 		return null;
 	}
 
+	// What one page is and where its details come from, when it differs from its post type.
+	const PAGE_TYPE = '_mwseo_schema_type';
+	const PAGE_MAPPING = '_mwseo_schema_mapping';
+
+	/**
+	 * Says what one page is. An empty type puts it back like the other pages of its post type.
+	 * Without a mapping, the one of a post type that uses this type, or the fields with a usual name.
+	 */
+	public function set_page_type( $post, $type, $mapping = null )
+	{
+		delete_post_meta( $post->ID, self::PAGE_TYPE );
+		delete_post_meta( $post->ID, self::PAGE_MAPPING );
+		$handled = $this->types->handles( $type );
+		if ( !$handled && !in_array( $type, array( 'Article', 'WebPage' ), true ) ) {
+			return;
+		}
+		update_post_meta( $post->ID, self::PAGE_TYPE, $type );
+		if ( !$handled ) {
+			return;
+		}
+		if ( !is_array( $mapping ) ) {
+			$same = array_search( $type, (array) $this->core->get_option( 'schema_by_post_type', array() ), true );
+			$mapping = $same ? $this->core->get_option( 'schema_mappings', array() )[ $same ] ?? null : null;
+		}
+		$fields = $this->types->preview( $post->post_type, $type, $mapping, $post->ID )['fields'];
+		update_post_meta( $post->ID, self::PAGE_MAPPING, wp_slash( array_map( 'wp_kses_post', array_column( $fields, 'source', 'path' ) ) ) );
+	}
+
+	public function get_mapping( $post, $type )
+	{
+		if ( get_post_meta( $post->ID, self::PAGE_TYPE, true ) === $type ) {
+			return (array) ( get_post_meta( $post->ID, self::PAGE_MAPPING, true ) ?: array() );
+		}
+		$mappings = (array) $this->core->get_option( 'schema_mappings', array() );
+		return (array) ( $mappings[ $post->post_type ] ?? array() );
+	}
+
+	// The required details that are missing, by name: Google shows nothing extra without them.
+	public function get_missing( $post )
+	{
+		$type = $this->get_schema_type( $post );
+		if ( !$this->types->handles( $type ) ) {
+			return array();
+		}
+		$missing = $this->types->build( $post, $type, $this->get_mapping( $post, $type ), (string) get_permalink( $post ) )['missing'];
+		return array_map( function ( $path ) use ( $type ) { return $this->types->definitions()[ $type ][ $path ][0]; }, $missing );
+	}
+
 	private function get_schema_type( $post )
 	{
+		$own = get_post_meta( $post->ID, self::PAGE_TYPE, true );
+		if ( $own ) {
+			return $own;
+		}
 		$schema_by_post_type = $this->core->get_option( 'schema_by_post_type', array(
 			'post' => 'Article',
 			'page' => 'WebPage',
@@ -292,7 +374,86 @@ class Meow_MWSEO_Modules_Schema
 		if ( $policy ) {
 			$node['hasMerchantReturnPolicy'] = $policy;
 		}
+		return $this->add_local_business( $node );
+	}
+
+	// One location: the Organization also gets its business type, address, coordinates and hours.
+	private function add_local_business( $node )
+	{
+		$get = function ( $option ) {
+			return trim( (string) $this->core->get_option( 'schema_local_' . $option, '' ) );
+		};
+		$type = $get( 'type' );
+		$address = array_filter( array(
+			'streetAddress' => $get( 'street' ),
+			'addressLocality' => $get( 'city' ),
+			'addressRegion' => $get( 'region' ),
+			'postalCode' => $get( 'postal_code' ),
+			'addressCountry' => $get( 'country' ),
+		), 'strlen' );
+		// Google refuses a local business without an address: it stays an Organization until there is one.
+		if ( !preg_match( '/^[A-Za-z]+$/', $type ) || !isset( $address['addressLocality'] ) ) {
+			return $node;
+		}
+		$node['@type'] = $type === 'Organization' ? $type : array( 'Organization', $type );
+		$node['address'] = array( '@type' => 'PostalAddress' ) + $address;
+		if ( preg_match( '/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/', $get( 'geo' ), $m ) && abs( (float) $m[1] ) <= 90 && abs( (float) $m[2] ) <= 180 ) {
+			$node['geo'] = array( '@type' => 'GeoCoordinates', 'latitude' => $m[1] + 0, 'longitude' => $m[2] + 0 );
+		}
+		if ( $get( 'price_range' ) !== '' ) {
+			$node['priceRange'] = $get( 'price_range' );
+		}
+		$hours = $this->opening_hours();
+		if ( !empty( $hours ) ) {
+			$node['openingHoursSpecification'] = $hours;
+		}
 		return $node;
+	}
+
+	/**
+	 * "latitude, longitude" of the place a Google Maps link shows, or ''. The @48.85,2.35 of a link is
+	 * only the center of the map, often hundreds of meters away: the place itself is in !3d and !4d.
+	 */
+	public function coordinates_from_maps_link( $link )
+	{
+		$link = trim( (string) $link );
+		// The Share button gives a short link: its redirect has the full one. No other host is ever requested.
+		for ( $i = 0; $i < 3 && preg_match( '#^https?://(maps\.app\.goo\.gl|goo\.gl/maps)/[\w-]+#i', $link, $m ); $i++ ) {
+			// Without the default user agent, which has the URL of the site.
+			$response = wp_remote_head( $m[0], array( 'redirection' => 0, 'timeout' => 10, 'user-agent' => 'Mozilla/5.0' ) );
+			$link = (string) wp_remote_retrieve_header( $response, 'location' );
+		}
+		$link = rawurldecode( $link );
+		$number = '(-?\d{1,3}(?:\.\d+)?)';
+		if ( preg_match_all( "/!3d$number!4d$number/", $link, $m, PREG_SET_ORDER ) ) {
+			$m = end( $m );
+		}
+		// A dropped pin or a link made by hand.
+		else if ( !preg_match( "#(?:/maps/(?:search|place)/|[?&](?:q|ll|query|destination)=)(?:loc:)?$number,[\s+]*$number(?=[/?&]|$)#", $link, $m ) ) {
+			return '';
+		}
+		return abs( (float) $m[1] ) <= 90 && abs( (float) $m[2] ) <= 180 ? $m[1] . ', ' . $m[2] : '';
+	}
+
+	// The days with the same opening times are grouped. The settings screen writes them as 09:00-18:00.
+	private function opening_hours()
+	{
+		$hours = (array) $this->core->get_option( 'schema_local_hours', array() );
+		$days_by_range = array();
+		foreach ( array( 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday' ) as $day ) {
+			$value = is_string( $hours[ $day ] ?? null ) ? $hours[ $day ] : '';
+			if ( preg_match_all( '/(?<![\d:])((?:[01]\d|2[0-3]):[0-5]\d)-((?:[01]\d|2[0-3]):[0-5]\d)(?![\d:])/', $value, $ranges ) ) {
+				foreach ( $ranges[0] as $range ) {
+					$days_by_range[ $range ][] = $day;
+				}
+			}
+		}
+		$specifications = array();
+		foreach ( $days_by_range as $range => $days ) {
+			list( $opens, $closes ) = explode( '-', $range );
+			$specifications[] = array( '@type' => 'OpeningHoursSpecification', 'dayOfWeek' => $days, 'opens' => $opens, 'closes' => $closes );
+		}
+		return $specifications;
 	}
 
 	// The profiles listed in Schema settings, plus the Facebook page and X account from Social Networks.
@@ -570,11 +731,16 @@ class Meow_MWSEO_Modules_Schema
 	private function product_offer( $product, $url )
 	{
 		$currency = get_woocommerce_currency();
+		// is_in_stock() is also true for a product on backorder.
+		$availability = 'OutOfStock';
+		if ( $product->is_in_stock() ) {
+			$availability = $product->get_stock_status() === 'onbackorder' ? 'BackOrder' : 'InStock';
+		}
 		$offer = array(
 			'@type' => 'Offer',
 			'url' => $url,
 			'priceCurrency' => $currency,
-			'availability' => $product->is_in_stock() ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+			'availability' => 'https://schema.org/' . $availability,
 			'seller' => array( '@id' => $this->id( 'organization' ) ),
 		);
 		$decimals = wc_get_price_decimals();

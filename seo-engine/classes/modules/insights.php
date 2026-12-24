@@ -16,6 +16,9 @@ class Meow_MWSEO_Modules_Insights
   {
     $this->core = $core;
     $this->init();
+    if ( wp_doing_cron() ) {
+      add_action( 'init', array( $this, 'lighten_stored' ) );
+    }
   }
 
   // Initialize Google Insights settings
@@ -39,7 +42,8 @@ class Meow_MWSEO_Modules_Insights
     return true;
   }
 
-  function get_insights_for_post( $post_id )
+  // $device: 'mobile' (what Google ranks a page on) or 'desktop'.
+  function get_insights_for_post( $post_id, $device = 'mobile' )
   {
     if( $post_id === 'delete' ) {
       $cached = get_transient( $this->transient_name );
@@ -58,10 +62,10 @@ class Meow_MWSEO_Modules_Insights
       return false;
     }
 
-    return $this->get_insights( $url );
+    return $this->get_insights( $url, $device, $post_id );
   }
 
-  function get_insights( $url )
+  function get_insights( $url, $device = 'mobile', $post_id = null )
   {
     if ( !$this->ready ) {
       $this->core->log( '⚠️ Google Insights not ready.' );
@@ -76,8 +80,10 @@ class Meow_MWSEO_Modules_Insights
 
     $args = array(
       'url' => $url,
-      //'url' => 'https://www.meowapps.com/', //! For testing purposes
       'key' => $this->key,
+      'strategy' => $device === 'desktop' ? 'desktop' : 'mobile',
+      // The advice comes in the language of the person who asked. Only 'fr' or 'fr-FR', so not 'de_DE_formal'.
+      'locale' => implode( '-', array_slice( explode( '_', get_user_locale() ), 0, 2 ) ),
     );
 
     $queryString = http_build_query( $args );
@@ -106,7 +112,7 @@ class Meow_MWSEO_Modules_Insights
     if ( !$pagespeed_ok ) {
       // Fall back to CrUX (real-user Core Web Vitals). Common when the user's
       // GCP project has PageSpeed API disabled but CrUX API enabled.
-      $crux = $this->get_crux_data( $url );
+      $crux = $this->get_crux_data( $url, $device );
       if ( $crux !== false ) {
         $result = $crux;
       } else if ( !is_array( $result ) ) {
@@ -114,16 +120,58 @@ class Meow_MWSEO_Modules_Insights
       }
     }
 
-    set_transient( $this->transient_name, $result );
+    $result = $this->lighten( $result );
+    $result['_post'] = $post_id;
+    $result['_device'] = $device === 'desktop' ? 'desktop' : 'mobile';
+    // With an end date: without one, WordPress loads it on every page of the site.
+    set_transient( $this->transient_name, $result, YEAR_IN_SECONDS );
 
     return $result;
   }
 
-  private function get_crux_data( $url )
+  // Google sends about a megabyte, screenshots included. Keeps the same shape, with only what is read.
+  private function lighten( $result )
+  {
+    if ( !isset( $result['lighthouseResult'] ) ) {
+      return $result;
+    }
+    $lighthouse = array_intersect_key( $result['lighthouseResult'], array_flip( [ 'requestedUrl', 'finalUrl', 'fetchTime', 'lighthouseVersion', 'runWarnings', 'categories', 'audits' ] ) );
+    foreach ( $lighthouse['audits'] ?? [] as $id => $audit ) {
+      if ( in_array( $audit['scoreDisplayMode'] ?? '', [ 'notApplicable', 'manual' ], true ) || in_array( $id, [ 'screenshot-thumbnails', 'final-screenshot', 'script-treemap-data', 'network-requests', 'main-thread-tasks' ], true ) ) {
+        unset( $lighthouse['audits'][$id] );
+        continue;
+      }
+      if ( isset( $audit['details'] ) ) {
+        $lighthouse['audits'][$id]['details'] = array_intersect_key( $audit['details'], array_flip( [ 'type', 'overallSavingsMs', 'overallSavingsBytes' ] ) );
+      }
+    }
+    // No reference to an audit that left: SEO Engine 1.1.0 and older stop on it when somebody goes back to them.
+    foreach ( $lighthouse['categories'] ?? [] as $id => $category ) {
+      $lighthouse['categories'][$id]['auditRefs'] = array_values( array_filter( $category['auditRefs'] ?? [], function ( $ref ) use ( $lighthouse ) {
+        return isset( $lighthouse['audits'][ $ref['id'] ?? '' ] );
+      } ) );
+    }
+    $result['lighthouseResult'] = $lighthouse;
+    return $result;
+  }
+
+  // Older versions stored the whole answer, without an end date.
+  function lighten_stored()
+  {
+    $stored = get_transient( $this->transient_name );
+    if ( is_array( $stored ) && !isset( $stored['_device'] ) ) {
+      $stored = $this->lighten( $stored );
+      $stored['_device'] = 'desktop';
+      set_transient( $this->transient_name, $stored, YEAR_IN_SECONDS );
+    }
+    return $stored;
+  }
+
+  private function get_crux_data( $url, $device )
   {
     $body = wp_json_encode( array(
       'url' => $url,
-      'formFactor' => 'PHONE',
+      'formFactor' => $device === 'desktop' ? 'DESKTOP' : 'PHONE',
     ) );
 
     $response = wp_remote_post( $this->crux_url . '?key=' . urlencode( $this->key ), array(
@@ -152,13 +200,7 @@ class Meow_MWSEO_Modules_Insights
 
   function get_last_insights()
   {
-    $cached = get_transient( $this->transient_name );
-
-    if ( $cached === false ) {
-      return false;
-    }
-
-    return $cached;
+    return $this->lighten_stored();
   }
 
 }

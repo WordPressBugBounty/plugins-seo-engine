@@ -89,6 +89,19 @@ class Meow_MWSEO_Sitemap extends WP_Sitemaps_Provider
     $this->create_sitemap();
   }
 
+  // Back to WordPress's sitemap (or none): the files made here would still be served in its place.
+  // Another plugin may use the same names, so only when the index is ours.
+  public function delete_static_files() {
+    require_once ABSPATH . 'wp-admin/includes/file.php';
+    $index = get_home_path() . 'wp-sitemap.xml';
+    if ( !is_file( $index ) || strpos( (string) file_get_contents( $index ), 'classes/sitemap-style' ) === false ) {
+      return;
+    }
+    foreach ( array_merge( [ $index ], glob( ABSPATH . 'wp-sitemap-*-1.xml' ) ?: [] ) as $file ) {
+      @unlink( $file );
+    }
+  }
+
   private $style = null;
   public function create_sitemap() {
     // Using the same settings as the WP core sitemap

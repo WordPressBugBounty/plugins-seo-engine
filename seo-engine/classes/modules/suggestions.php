@@ -49,12 +49,12 @@ class Meow_MWSEO_Modules_Suggestions
 				break;
 			case 'title_seo_length':
 			case 'seo_title':
-				$prompt = sprintf( "For the website \"%s\". Given the original SEO title: \"%s\" and a sample from the post content : \"%s\", create a new, SEO-optimized title that will attract more clicks. The format should be \"<short_title_keywords> %s <site name>\". Ideally between 40 and 50 characters. It should be absolutely CONCISE and LESS than 70 characters.", get_bloginfo( 'name' ), get_post_meta( $post->ID, $meta_key_seo_title, true ), $originalContent, $core->get_title_separator() );
+				$prompt = sprintf( "For the website \"%s\". Given the original SEO title: \"%s\" and a sample from the post content : \"%s\", create a new, SEO-optimized title that will attract more clicks. The format should be \"<short_title_keywords> %s <site name>\". Ideally between 40 and 50 characters. It should be absolutely CONCISE and LESS than 70 characters.", $core->get_site_name( $post->ID ), get_post_meta( $post->ID, $meta_key_seo_title, true ), $originalContent, $core->get_title_separator() );
 				$expected_size = 60;
 				break;
 			case 'excerpt_seo_length':
 			case 'seo_excerpt':
-				$prompt = sprintf( "For the website \"%s\". Given the original SEO excerpt: \"%s\" and a sample from the post content : \"%s\", write a new, SEO-friendly excerpt that will entice readers to click. The most important keywords should be at the beginning of the excerpt. Ideally between 80 and 100 characters. It should be absolutely CONCISE and LESS than 120 characters.", get_bloginfo( 'name' ), get_post_meta( $post->ID, $meta_key_seo_excerpt, true ) , $originalContent );
+				$prompt = sprintf( "For the website \"%s\". Given the original SEO excerpt: \"%s\" and a sample from the post content : \"%s\", write a new, SEO-friendly excerpt that will entice readers to click. The most important keywords should be at the beginning of the excerpt. Ideally between 80 and 100 characters. It should be absolutely CONCISE and LESS than 120 characters.", $core->get_site_name( $post->ID ), get_post_meta( $post->ID, $meta_key_seo_excerpt, true ) , $originalContent );
 				$expected_size = 100;
 				break;
 			case 'slug_words':
@@ -79,7 +79,7 @@ class Meow_MWSEO_Modules_Suggestions
 
 				if ( empty( $keywords ) || !is_array( $keywords ) ) {
 					$keywords_prompt = sprintf(" Givent the content of the post : \"%s\", identify the main keywords that are relevant to the post, they will be used to search the website for realted posts using WordPress search. Return a JSON array with the keywords, like this : {\"keywords\": [\"keyword1\", \"keyword2\", \"keyword3\"]}.", $originalContent );
-					$keywords_json = $mwai->simpleJsonQuery( $keywords_prompt );
+					$keywords_json = $mwai->simpleJsonQuery( $keywords_prompt, null, null, $core->ai_params() );
 					$keywords = $keywords_json['keywords'] ?? [];
 				}
 
@@ -140,7 +140,7 @@ class Meow_MWSEO_Modules_Suggestions
 		$prompt = sprintf( '<instructions>Reply only with the asked content, no other text or explanations, nothing else. Your reply should be in %s. %s</instructions> <prompt>%s</prompt>', $language, self::STYLE_RULE, $prompt );
 
 		try {
-			$ai_suggestion = $mwai->simpleTextQuery( $prompt, [ 'scope' => 'seo' ] );
+			$ai_suggestion = $mwai->simpleTextQuery( $prompt, $core->ai_params() );
 			$ai_suggestion = Meow_MWSEO_Modules_Suggestions::verify_ai_suggestion( $ai_suggestion, $expected_size, $language, $core );
 		} catch ( Exception $e ) {
 			$core->log( "⚠️ AI Engine Error: " . $e->getMessage() );
@@ -190,7 +190,7 @@ class Meow_MWSEO_Modules_Suggestions
 			$prompt = sprintf('In %s, simplistically paraphrase the following "%s" (currently a %d characters string) into a string with less than %d characters, and ensure that its essential concepts and format are retained. Only the reduced form is required. Shortened string is: ', $language, $ai_suggestion, strlen($ai_suggestion), $expected_size);
 			
 			global $mwai;
-			$ai_suggestion = $mwai->simpleTextQuery( $prompt, [ 'scope' => 'seo' ] );
+			$ai_suggestion = $mwai->simpleTextQuery( $prompt, $core->ai_params() );
 		}
 		
 		return $ai_suggestion;

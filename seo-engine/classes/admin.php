@@ -19,8 +19,9 @@ class Meow_MWSEO_Admin extends MeowKit_MWSEO_Admin {
 			$is_seo_engine_screen = in_array( $page, [ MWSEO_PREFIX . '_settings', 'seo_engine_dashboard' ] );
 			$is_meowapps_dashboard = $page === 'meowapps-main-menu';
 			$is_surgical_screen = in_array( $page, [ 'mwseo_surgical_post', 'mwseo_surgical_page' ], true );
+			$is_redirects_screen = $page === 'mwseo_redirects';
 
-			if ( $is_meowapps_dashboard || $is_seo_engine_screen || $is_surgical_screen ) {
+			if ( $is_meowapps_dashboard || $is_seo_engine_screen || $is_surgical_screen || $is_redirects_screen ) {
 				add_action( 'admin_enqueue_scripts', array( $this, 'admin_enqueue_scripts' ) );
 			}
 		}
@@ -201,6 +202,13 @@ class Meow_MWSEO_Admin extends MeowKit_MWSEO_Admin {
 		wp_set_script_translations( 'seo_engine_seo', 'seo-engine' );
 		wp_enqueue_script('seo_engine_seo' );
 
+		// The options hold API keys and tokens: whoever only manages redirects gets none of them.
+		$full_access = current_user_can( 'manage_options' );
+		$options = $full_access ? $this->core->sanitized_options()
+			: array_filter( $this->core->get_all_options(), function( $key ) {
+				return strpos( $key, 'redirects_' ) === 0;
+			}, ARRAY_FILTER_USE_KEY );
+
 		// Localize and options
 		$js = [
 			'api_url' => rest_url( 'seo-engine/v1' ),
@@ -215,9 +223,11 @@ class Meow_MWSEO_Admin extends MeowKit_MWSEO_Admin {
 			'rest_nonce' => wp_create_nonce( 'wp_rest' ),
 			'fabicon_url' => get_site_icon_url(),
 			'site_name' => get_bloginfo('name'),
-			'options' => $this->core->sanitized_options(),
-			'google_analytics' => $this->core->get_google_analytics_state(),
-			'google_search_console' => $this->core->get_google_search_console_state(),
+			// What stands in for an empty logo setting, as in the schema module.
+			'site_logo' => wp_get_attachment_image_url( (int) get_theme_mod( 'custom_logo' ), 'full' ) ?: get_site_icon_url( 512 ),
+			'options' => $options,
+			'google_analytics' => $full_access ? $this->core->get_google_analytics_state() : [],
+			'google_search_console' => $full_access ? $this->core->get_google_search_console_state() : [],
 			'blog_name' => trim( get_bloginfo( 'name' ) ),
 			'active_seo_plugins' => [
 				'yoast'      => defined( 'WPSEO_VERSION' ) || class_exists( 'WPSEO_Frontend' ),
@@ -237,6 +247,13 @@ class Meow_MWSEO_Admin extends MeowKit_MWSEO_Admin {
 	function app_menu() {
 		add_submenu_page( 'meowapps-main-menu', 'SEO Engine', 'SEO Engine', 'manage_options',
 			MWSEO_PREFIX . '_settings', array( $this, 'admin_settings' ) );
+
+		// Administrators have the Redirects tab. The others get a screen with only that.
+		if ( !current_user_can( 'manage_options' ) && $this->core->get_option( 'redirects_enabled', false )
+			&& $this->core->can_manage_redirects() ) {
+			$label = __( 'Redirects', 'seo-engine' );
+			add_menu_page( $label, $label, 'read', 'mwseo_redirects', array( $this, 'render_redirects' ), 'dashicons-randomize', 81 );
+		}
 
 		// Standalone "Surgical SEO" posts manager, shown alongside (never replacing) the
 		// native post lists, only when the Content SEO module is enabled, per enabled post type.
@@ -280,7 +297,12 @@ class Meow_MWSEO_Admin extends MeowKit_MWSEO_Admin {
 	}
 
 	function admin_settings() {
+		wp_enqueue_media(); // To choose the logo and the default social image.
 		echo '<div id="' . MWSEO_PREFIX . '-admin-settings"></div>';
+	}
+
+	function render_redirects() {
+		echo '<div id="mwseo-redirects-app"></div>';
 	}
 
 	function render_surgical_posts() {
