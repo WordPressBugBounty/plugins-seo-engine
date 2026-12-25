@@ -1,9 +1,9 @@
 <?php
 
 /**
- * The "SEO Engine" panel in the block editor: SEO title and description, with the
- * defaults as placeholders (same rule as Quick Edit), plus the index status and canonical.
- * Values are saved with the post through registered meta, no custom endpoint.
+ * The "SEO Engine" panel in the post editors: score, look in Google, title, description and what to
+ * improve, checked while somebody writes (app/js/editor). In the block editor, the values are saved
+ * with the post through registered meta; in the classic one, with its form.
  */
 class Meow_MWSEO_Modules_EditorPanel
 {
@@ -20,9 +20,123 @@ class Meow_MWSEO_Modules_EditorPanel
 		// Same fields for the classic editor (WooCommerce products, sites without the block editor).
 		add_action( 'add_meta_boxes', array( $this, 'add_classic_box' ), 10, 2 );
 		add_action( 'save_post', array( $this, 'save_classic_box' ), 10, 2 );
+		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_classic_assets' ) );
+		// Here and not in rest.php, which is for administrators: authors write too.
+		add_action( 'rest_api_init', array( $this, 'register_routes' ) );
 		// And for terms (categories, tags, product categories...). At init 20: taxonomies exist by then.
 		add_action( 'init', array( $this, 'register_term_box' ), 20 );
 	}
+
+	#region Check while writing
+
+	public function register_routes()
+	{
+		$can_edit = function( $request ) {
+			return current_user_can( 'edit_post', (int) $request->get_param( 'id' ) );
+		};
+		register_rest_route( 'seo-engine/v1', '/editor/check', array(
+			'methods' => 'POST',
+			'permission_callback' => $can_edit,
+			'callback' => array( $this, 'rest_check' ),
+			'args' => array( 'id' => array( 'type' => 'integer', 'required' => true ) ),
+		) );
+		register_rest_route( 'seo-engine/v1', '/editor/write', array(
+			'methods' => 'POST',
+			'permission_callback' => function( $request ) use ( $can_edit ) {
+				return $can_edit( $request ) && $this->can_write();
+			},
+			'callback' => array( $this, 'rest_write' ),
+			'args' => array(
+				'id' => array( 'type' => 'integer', 'required' => true ),
+				'field' => array( 'type' => 'string', 'required' => true, 'enum' => array( 'seo_title', 'seo_excerpt' ) ),
+			),
+		) );
+	}
+
+	// It uses the AI key of the site: only for those who can use the AI in our screens.
+	private function can_write()
+	{
+		global $mwai;
+		return !empty( $mwai ) && $mwai->hasAI() && $this->core->get_option( 'ai_magic_wand', false ) && $this->core->can_access_features();
+	}
+
+	/**
+	 * Runs $work on the post as it is in the editor, without saving anything: a copy of the post, and
+	 * the fields kept in meta answered from the request.
+	 */
+	private function with_draft( $request, $work )
+	{
+		$saved = get_post( (int) $request->get_param( 'id' ) );
+		if ( !$saved ) {
+			return new WP_Error( 'not_found', __( 'This page does not exist.', 'seo-engine' ), array( 'status' => 404 ) );
+		}
+		$post = clone $saved;
+		foreach ( array( 'title' => 'post_title', 'content' => 'post_content', 'excerpt' => 'post_excerpt', 'slug' => 'post_name' ) as $param => $field ) {
+			if ( is_string( $request->get_param( $param ) ) ) {
+				$post->$field = $request->get_param( $param );
+			}
+		}
+		$typed = array(
+			$this->core->meta_key_seo_title => trim( wp_strip_all_tags( (string) $request->get_param( 'seo_title' ) ) ),
+			$this->core->meta_key_seo_excerpt => trim( wp_strip_all_tags( (string) $request->get_param( 'seo_excerpt' ) ) ),
+			'_thumbnail_id' => (string) absint( $request->get_param( 'image' ) ),
+		);
+		$answer = function( $value, $object_id, $meta_key ) use ( $post, $typed ) {
+			return (int) $object_id === (int) $post->ID && isset( $typed[ $meta_key ] ) ? array( $typed[ $meta_key ] ) : $value;
+		};
+		// Reading the public page, for page builders, would check the version that was saved.
+		$reads_live = $this->core->get_live_content_mode() !== 'disabled';
+		if ( $reads_live ) {
+			remove_filter( 'mwseo_post_content', array( $this->core, 'filter_live_content' ), 10 );
+		}
+		add_filter( 'get_post_metadata', $answer, 10, 3 );
+		try {
+			return $work( $post );
+		}
+		finally {
+			remove_filter( 'get_post_metadata', $answer, 10 );
+			if ( $reads_live ) {
+				add_filter( 'mwseo_post_content', array( $this->core, 'filter_live_content' ), 10, 3 );
+			}
+		}
+	}
+
+	public function rest_check( $request )
+	{
+		return $this->with_draft( $request, function( $post ) {
+			global $mwseo_score;
+			$ignored = get_post_meta( $post->ID, '_mwseo_ignored_tests', true );
+			$site = $this->core->get_site_name( $post->ID );
+			$link = $post->post_status === 'auto-draft' ? home_url( '/' ) : get_permalink( $post->ID );
+			return array(
+				// 'quick': never the AI. Nothing is saved, the list of pages keeps its own check.
+				'score' => $mwseo_score ? $mwseo_score->calculate( $post, 'quick' ) : null,
+				'ignored' => is_array( $ignored ) ? array_values( $ignored ) : array(),
+				// Same defaults as build_title() and build_excerpt(), which read the saved post again.
+				'default_title' => trim( $post->post_title ) === '' ? '' : $this->core->to_plain_text( trim( $post->post_title ) . ( $site !== '' ? ' ' . $this->core->get_title_separator() . ' ' . $site : '' ) ),
+				'default_excerpt' => trim( $this->core->to_plain_text( get_the_excerpt( $post ) ) ),
+				'site_name' => $site,
+				'is_published' => $post->post_status === 'publish',
+				'address' => str_replace( '/', ' › ', untrailingslashit( preg_replace( '#^https?://#', '', urldecode( (string) $link ) ) ) ),
+			);
+		} );
+	}
+
+	public function rest_write( $request )
+	{
+		return $this->with_draft( $request, function( $post ) use ( $request ) {
+			try {
+				$text = Meow_MWSEO_Modules_Suggestions::prompt( $post, $request->get_param( 'field' ) );
+			}
+			catch ( Exception $e ) {
+				return new WP_Error( 'ai_failed', $e->getMessage(), array( 'status' => 500 ) );
+			}
+			$text = trim( str_replace( '"', '', (string) $text ) );
+			return $text === '' ? new WP_Error( 'ai_failed', __( 'The AI did not answer. Try again.', 'seo-engine' ), array( 'status' => 500 ) ) : array( 'text' => $text );
+		} );
+	}
+
+	#endregion
 
 	#region Classic editor
 
@@ -55,6 +169,7 @@ class Meow_MWSEO_Modules_EditorPanel
 		$title_max = (int) $this->core->get_option( 'title_length_max', 75 );
 		$excerpt_max = (int) $this->core->get_option( 'excerpt_length_max', 160 );
 		?>
+		<div id="mwseo-classic-panel" data-id="<?php echo esc_attr( $post->ID ); ?>"></div>
 		<p>
 			<label for="mwseo_seo_title"><strong><?php esc_html_e( 'SEO Title', 'seo-engine' ); ?></strong></label>
 			<input type="text" id="mwseo_seo_title" name="mwseo_seo_title" class="widefat" value="<?php echo esc_attr( $title ); ?>" placeholder="<?php echo esc_attr( $default_title ); ?>" />
@@ -282,21 +397,43 @@ class Meow_MWSEO_Modules_EditorPanel
 		if ( !$this->core->should_render_frontend_meta() ) {
 			return;
 		}
+		$this->enqueue_panel( $screen->post_type, array( 'wp-plugins', 'wp-editor', 'wp-edit-post', 'wp-data', 'wp-block-editor' ) );
+	}
+
+	public function enqueue_classic_assets( $hook )
+	{
+		$screen = get_current_screen();
+		if ( !in_array( $hook, array( 'post.php', 'post-new.php' ), true ) || !$screen || $screen->is_block_editor() || !$this->needs_classic_box( $screen->post_type ) ) {
+			return;
+		}
+		wp_enqueue_style( 'wp-components' );
+		$this->enqueue_panel( $screen->post_type, array(), true );
+	}
+
+	private function enqueue_panel( $post_type, $dependencies, $is_classic = false )
+	{
 		$file = MWSEO_PATH . '/app/editor-panel.js';
 		wp_enqueue_script( 'mwseo-editor-panel', MWSEO_URL . 'app/editor-panel.js',
-			array( 'wp-plugins', 'wp-editor', 'wp-edit-post', 'wp-element', 'wp-components', 'wp-data', 'wp-i18n', 'wp-block-editor' ),
+			array_merge( array( 'react', 'wp-element', 'wp-components', 'wp-i18n', 'wp-api-fetch' ), $dependencies ),
 			file_exists( $file ) ? filemtime( $file ) : MWSEO_VERSION, true );
+		wp_set_script_translations( 'mwseo-editor-panel', 'seo-engine' );
 
 		$more_url = '';
 		$surgical = array( 'post' => 'edit.php?page=mwseo_surgical_post', 'page' => 'edit.php?post_type=page&page=mwseo_surgical_page' );
-		if ( isset( $surgical[ $screen->post_type ] ) && current_user_can( 'manage_options' ) ) {
-			$more_url = admin_url( $surgical[ $screen->post_type ] );
+		if ( isset( $surgical[ $post_type ] ) && current_user_can( 'manage_options' ) ) {
+			$more_url = admin_url( $surgical[ $post_type ] );
+		}
+		$options = array();
+		foreach ( array( 'title_length_min' => 30, 'title_length_max' => 75, 'excerpt_length_min' => 80, 'excerpt_length_max' => 160 ) as $option => $default ) {
+			$options[ $option ] = (int) $this->core->get_option( $option, $default );
 		}
 		wp_add_inline_script( 'mwseo-editor-panel', 'window.mwseoEditorPanel = ' . wp_json_encode( array(
-			'titleMax' => (int) $this->core->get_option( 'title_length_max', 75 ),
-			'excerptMax' => (int) $this->core->get_option( 'excerpt_length_max', 160 ),
+			'options' => $options,
 			'moreUrl' => $more_url,
 			'social' => (bool) $this->core->get_option( 'social_networks', false ),
+			'siteName' => get_bloginfo( 'name' ),
+			'canWrite' => $this->can_write(),
+			'isClassic' => $is_classic,
 		) ) . ';', 'before' );
 	}
 }

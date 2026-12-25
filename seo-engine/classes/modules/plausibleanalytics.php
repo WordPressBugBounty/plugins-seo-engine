@@ -245,6 +245,36 @@ class Meow_MWSEO_Modules_PlausibleAnalytics
 	}
 
 	/**
+	 * The visits of some sources, day by day since $before, and the pages they arrived on since $start_date.
+	 * @param callable $is_wanted Given a source, whether to count it.
+	 * @return array|null { days: [ { date, source, visits } ], pages: [ { path, source, visits } ] }, null when not configured.
+	 */
+	public function get_sources( $before, $start_date, $end_date, $is_wanted ) {
+		if ( ! $this->is_configured() ) { return null; }
+		$ask = function( $endpoint, $from, $params ) use ( $end_date ) {
+			$found = $this->make_request( $endpoint, $params + array( 'period' => 'custom', 'date' => $from . ',' . $end_date, 'metrics' => 'visits' ) );
+			return $found['results'] ?? array();
+		};
+		$days = array();
+		$pages = array();
+		foreach ( $ask( 'stats/breakdown', $before, array( 'property' => 'visit:source', 'limit' => 1000 ) ) as $row ) {
+			$source = $row['source'];
+			if ( ! call_user_func( $is_wanted, $source ) ) { continue; }
+			// Two requests for each chatbot that sent somebody: a handful of them at most.
+			$filter = array( 'filters' => 'visit:source==' . $source );
+			foreach ( $ask( 'stats/timeseries', $before, $filter + array( 'interval' => 'date' ) ) as $day ) {
+				if ( ! empty( $day['visits'] ) ) {
+					$days[] = array( 'date' => substr( $day['date'], 0, 10 ), 'source' => $source, 'visits' => (int) $day['visits'] );
+				}
+			}
+			foreach ( $ask( 'stats/breakdown', $start_date, $filter + array( 'property' => 'visit:entry_page', 'limit' => 100 ) ) as $page ) {
+				$pages[] = array( 'path' => $page['entry_page'], 'source' => $source, 'visits' => (int) $page['visits'] );
+			}
+		}
+		return array( 'days' => $days, 'pages' => $pages );
+	}
+
+	/**
 	 * Visitors on the site right now. The realtime endpoint answers with a bare number.
 	 */
 	public function get_realtime_data() {

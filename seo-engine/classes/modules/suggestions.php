@@ -6,6 +6,9 @@ class Meow_MWSEO_Modules_Suggestions
     // which read as AI-written in search results.
     const STYLE_RULE = 'Do not use em-dashes or en-dashes to join ideas: use a comma, a colon or a period instead.';
 
+    // For every title we ask for. Asked for clicks, an AI answers "Topic: promise, promise and promise", and the site looks cheap.
+    const TITLE_RULE = 'The title is plain and calm, one natural phrase, like the name of a chapter in a good book. No colon, no list, no promise, no word like ultimate, complete, secret, best or discover, unless the page is really named so.';
+
     // TODO: Migrate $meta_key_seo_title to '_mwseo_title' and $meta_key_seo_excerpt to '_mwseo_excerpt'
     public static function prompt($post, $field, $customContent = null, $max_tokens = 500, $meta_key_seo_title = '_kiss_seo_title', $meta_key_seo_excerpt = '_kiss_seo_excerpt', $core = null ){
 		// Get the global core instance if not provided
@@ -39,7 +42,7 @@ class Meow_MWSEO_Modules_Suggestions
 			case 'title_not_unique':
 			case 'title_missing':
 			case 'title':
-				$prompt = sprintf( "Given the original title: \"%s\" and a sample from the post content : \"%s\", formulate a new, captivating, SEO-optimized title.", $post->post_title, $originalContent );
+				$prompt = sprintf( "Given the original title: \"%s\" and a sample from the post content : \"%s\", write a new title that says clearly what the page is about, with the words people would search for. %s", $post->post_title, $originalContent, self::TITLE_RULE );
 				$expected_size = 80;
 				break;
 			case 'excerpt_missing':
@@ -49,7 +52,7 @@ class Meow_MWSEO_Modules_Suggestions
 				break;
 			case 'title_seo_length':
 			case 'seo_title':
-				$prompt = sprintf( "For the website \"%s\". Given the original SEO title: \"%s\" and a sample from the post content : \"%s\", create a new, SEO-optimized title that will attract more clicks. The format should be \"<short_title_keywords> %s <site name>\". Ideally between 40 and 50 characters. It should be absolutely CONCISE and LESS than 70 characters.", $core->get_site_name( $post->ID ), get_post_meta( $post->ID, $meta_key_seo_title, true ), $originalContent, $core->get_title_separator() );
+				$prompt = sprintf( "For the website \"%s\". Given the name of the page: \"%s\", its SEO title now: \"%s\" and a sample from the post content : \"%s\", write the title shown in Google. It says clearly what the page is about, with the words people would search for. %s The format should be \"<title> %s <site name>\", LESS than 60 characters in all.", $core->get_site_name( $post->ID ), $post->post_title, get_post_meta( $post->ID, $meta_key_seo_title, true ), $originalContent, self::TITLE_RULE, $core->get_title_separator() );
 				$expected_size = 60;
 				break;
 			case 'excerpt_seo_length':
@@ -206,12 +209,14 @@ class Meow_MWSEO_Modules_Suggestions
 		// Live content (when enabled) is applied via the mwseo_post_content filter.
 		$content = apply_filters( 'mwseo_post_content', strip_tags( $post->post_content ), $post, true );
 
-		$words = str_word_count( $content, 1 );
+		// With their punctuation: the AI reads sentences.
+		$words = preg_split( '/\s+/u', trim( $content ), -1, PREG_SPLIT_NO_EMPTY ) ?: array();
 		$words_count = count( $words );
 
 		// If the post is less than 300 words, get the whole content.
+		// Chinese and Japanese have no spaces: a long page is few "words".
 		if ( $words_count < 300 ) {
-			return $content;
+			return mb_substr( $content, 0, 6000 );
 		}
 
 		// Get a total of 300 words from the post, 100 from the beginning, 100 from the middle and 100 from the end.

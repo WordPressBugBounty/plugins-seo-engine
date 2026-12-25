@@ -185,7 +185,7 @@ class Meow_MWSEO_Modules_Readability
 			return [ 'score' => 26, 'suggestions' => [] ];
 		}
 
-		$word_counts = array_map( function( $s ) { return str_word_count( $s ); }, $sentences );
+		$word_counts = array_map( function( $s ) { global $mwseo_core; return $mwseo_core->count_words( $s ); }, $sentences );
 		$avg = array_sum( $word_counts ) / count( $word_counts );
 		$readable_ratio = count( array_filter( $word_counts, function( $n ) { return $n > 0 && $n < 28; } ) ) / count( $word_counts );
 
@@ -247,7 +247,8 @@ class Meow_MWSEO_Modules_Readability
 			// Each CJK character ≈ one "word-unit". Generous rounding.
 			return (int) max( 1, floor( mb_strlen( $plain, 'UTF-8' ) * 0.6 ) );
 		}
-		return str_word_count( $plain );
+		global $mwseo_core;
+		return $mwseo_core->count_words( $plain );
 	}
 
 	#endregion

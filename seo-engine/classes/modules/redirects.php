@@ -337,6 +337,9 @@ class Meow_MWSEO_Modules_Redirects
 		$referer = isset( $_SERVER['HTTP_REFERER'] ) ? mb_substr( $_SERVER['HTTP_REFERER'], 0, 500 ) : null;
 		$user_agent = isset( $_SERVER['HTTP_USER_AGENT'] ) ? mb_substr( $_SERVER['HTTP_USER_AGENT'], 0, 255 ) : null;
 
+		// A guess of a robot (see judge_404s) becomes a broken link the day a page leads to it.
+		$is_linked = $this->is_linked( $normalized, $referer ) ? 1 : 0;
+
 		global $wpdb;
 		$wpdb->query( $wpdb->prepare(
 			"INSERT INTO $this->log_404_table (url, url_hash, hits, first_hit, last_hit, last_referer, last_user_agent)
@@ -345,12 +348,74 @@ class Meow_MWSEO_Modules_Redirects
 			   hits = hits + 1,
 			   last_hit = NOW(),
 			   last_referer = VALUES(last_referer),
-			   last_user_agent = VALUES(last_user_agent)",
+			   last_user_agent = VALUES(last_user_agent),
+			   ignored = IF(ignored = %d AND %d = 1, 0, ignored)",
 			mb_substr( $normalized, 0, 500 ),
 			$hash,
 			$referer,
-			$user_agent
+			$user_agent,
+			self::GUESS,
+			$is_linked
 		) );
+	}
+
+	// In the "ignored" column: 0 is shown, 1 was ignored by somebody, 2 is a guess of a robot.
+	const GUESS = 2;
+	const JUDGED_OPTION = 'mwseo_404_judged';
+
+	// Whether a page leads to this address. Robots that try addresses send no page, the home page,
+	// or the address itself (also on another subdomain that redirects here).
+	private function is_linked( $url, $referer ) {
+		$from = $referer ? wp_parse_url( $referer ) : null;
+		if ( empty( $from['host'] ) ) { return false; }
+		$path = $this->normalize_path( $from['path'] ?? '/' );
+		if ( strcasecmp( $path, $this->normalize_path( $url ) ) === 0 ) { return false; }
+		$own = preg_replace( '/^www\./i', '', (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+		$is_own = strcasecmp( preg_replace( '/^www\./i', '', $from['host'] ), $own ) === 0;
+		return !$is_own || $path !== $this->normalize_path( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ) );
+	}
+
+	/**
+	 * Sets apart the addresses that only robots try (/graphql, /db-backup, /bug-bounty-program), once
+	 * for each. In 800 of the 8,185 "broken links" of meowapps.com, a page led to about 25 (2026-12-25),
+	 * and a list of names to hide never ends. A broken link has a page that leads to it, or looks like one of our pages.
+	 * Nothing is deleted: "Show them" lists them.
+	 */
+	public function judge_404s() {
+		global $wpdb;
+		$home = null;
+		for ( $n = 0; $n < 20; $n++ ) {
+			$rows = $wpdb->get_results( $wpdb->prepare(
+				"SELECT id, url, last_referer, ignored FROM $this->log_404_table WHERE id > %d ORDER BY id LIMIT 500",
+				(int) get_option( self::JUDGED_OPTION, 0 )
+			) );
+			if ( empty( $rows ) ) { return; }
+
+			$candidates = array();
+			foreach ( $rows as $row ) {
+				if ( (int) $row->ignored === 0 && !$this->is_linked( $row->url, $row->last_referer ) ) {
+					$candidates[ $row->id ] = $this->slugs_like( $row->url );
+				}
+			}
+			$pages = $this->find_pages( array_merge( array(), ...array_values( $candidates ) ) );
+			$guesses = array();
+			foreach ( $rows as $row ) {
+				if ( !isset( $candidates[ $row->id ] ) || array_intersect( $candidates[ $row->id ], array_keys( $pages ) ) ) { continue; }
+				// Robots say they come from the home page, but it can also have a broken link: look at it, once.
+				if ( $row->last_referer && trim( (string) wp_parse_url( $row->last_referer, PHP_URL_PATH ), '/' ) === trim( (string) wp_parse_url( home_url(), PHP_URL_PATH ), '/' ) ) {
+					if ( $home === null ) {
+						$response = wp_remote_get( home_url( '/' ), array( 'timeout' => 5, 'sslverify' => false ) );
+						$home = is_wp_error( $response ) ? '' : (string) wp_remote_retrieve_body( $response );
+					}
+					if ( preg_match( '#href=["\'][^"\']*' . preg_quote( $row->url, '#' ) . '/?["\'?\#]#i', $home ) ) { continue; }
+				}
+				$guesses[] = (int) $row->id;
+			}
+			if ( !empty( $guesses ) ) {
+				$wpdb->query( "UPDATE $this->log_404_table SET ignored = " . self::GUESS . ' WHERE ignored = 0 AND id IN (' . implode( ',', $guesses ) . ')' );
+			}
+			update_option( self::JUDGED_OPTION, (int) end( $rows )->id, false );
+		}
 	}
 
 	private function get_404_exclude_patterns() {
@@ -394,6 +459,7 @@ class Meow_MWSEO_Modules_Redirects
 	}
 
 	public function prune_old_404s() {
+		$this->judge_404s();
 		$days = intval( $this->core->get_option( 'redirects_404_retention_days', 30 ) );
 		if ( $days <= 0 ) { return; }
 		global $wpdb;
@@ -546,8 +612,9 @@ class Meow_MWSEO_Modules_Redirects
 		$where = array( '1=1' );
 		$values = array();
 
+		$this->judge_404s();
 		if ( !$args['include_ignored'] ) {
-			$where[] = 'ignored = 0';
+			$where[] = $args['include_probes'] ? 'ignored IN (0, ' . self::GUESS . ')' : 'ignored = 0';
 		}
 		// Probes are hidden, not deleted: a site migrated from a .php site may want
 		// to redirect its old URLs, and "Show probes" brings them back.
@@ -555,7 +622,7 @@ class Meow_MWSEO_Modules_Redirects
 		$probes = 0;
 		if ( !$args['include_probes'] ) {
 			$probes = (int) $wpdb->get_var( $wpdb->prepare(
-				"SELECT COUNT(*) FROM $this->log_404_table WHERE " . ( $args['include_ignored'] ? '1=1' : 'ignored = 0' ) . " AND $probe_sql",
+				"SELECT COUNT(*) FROM $this->log_404_table WHERE ignored = " . self::GUESS . " OR ( ignored = 0 AND $probe_sql )",
 				self::PROBE_REGEX
 			) );
 			$where[] = "NOT $probe_sql";
@@ -604,38 +671,83 @@ class Meow_MWSEO_Modules_Redirects
 	// MySQL REGEXP, matched case-insensitively by the table's collation.
 	const PROBE_REGEX = '(\\.(php[0-9]*|phtml|asp|aspx|jsp|cgi|env|ini|sql|bak|old|swp|ya?ml)$)|(/\\.[a-z])|(^/cgi-bin/)';
 
-	/**
-	 * A published page whose slug matches the 404's last segment, or that segment with
-	 * its last words dropped (/meow-lightbox-tutorial → /meow-lightbox). Null otherwise.
-	 */
-	private function suggest_target( $url ) {
-		global $wpdb;
+	// The slugs a page meant by this address could have: its last part, then with its last words
+	// dropped (/meow-lightbox-tutorial → meow-lightbox).
+	private function slugs_like( $url ) {
 		$segment = basename( untrailingslashit( (string) wp_parse_url( $url, PHP_URL_PATH ) ) );
 		$words = array_values( array_filter( explode( '-', sanitize_title( $segment ) ) ) );
+		$slugs = array();
+		while ( !empty( $words ) && mb_strlen( $slug = implode( '-', $words ) ) >= 4 ) {
+			$slugs[] = $slug;
+			array_pop( $words );
+		}
+		return $slugs;
+	}
+
+	// The published pages that have one of these slugs: [ slug => id ].
+	private function find_pages( $slugs ) {
+		global $wpdb;
 		$types = get_post_types( array( 'public' => true ) );
 		unset( $types['attachment'] );
-		if ( empty( $words ) || empty( $types ) ) {
-			return null;
-		}
-		$in = implode( ',', array_fill( 0, count( $types ), '%s' ) );
-		while ( !empty( $words ) ) {
-			$slug = implode( '-', $words );
-			if ( mb_strlen( $slug ) < 4 ) {
-				break;
-			}
-			$id = $wpdb->get_var( $wpdb->prepare(
-				"SELECT ID FROM $wpdb->posts WHERE post_name = %s AND post_status = 'publish' AND post_type IN ($in) ORDER BY post_type = 'page' DESC, ID DESC LIMIT 1",
-				$slug, ...array_values( $types )
+		$pages = array();
+		if ( empty( $types ) ) { return $pages; }
+		$types_in = implode( ',', array_fill( 0, count( $types ), '%s' ) );
+		foreach ( array_chunk( array_unique( $slugs ), 500 ) as $chunk ) {
+			$slugs_in = implode( ',', array_fill( 0, count( $chunk ), '%s' ) );
+			// A page wins over a post, and the newest over the others: they come last.
+			$rows = $wpdb->get_results( $wpdb->prepare(
+				"SELECT ID, post_name FROM $wpdb->posts WHERE post_name IN ($slugs_in) AND post_status = 'publish' AND post_type IN ($types_in) ORDER BY post_type = 'page', ID",
+				...$chunk, ...array_values( $types )
 			) );
-			if ( $id ) {
-				$link = get_permalink( (int) $id );
-				$path = $link ? wp_parse_url( $link, PHP_URL_PATH ) : '';
+			foreach ( $rows as $row ) { $pages[ $row->post_name ] = (int) $row->ID; }
+		}
+		return $pages;
+	}
+
+	// The page whose address has all the words of this one: /plants-dark-room → /five-plants-for-a-dark-room.
+	// One word alone is not enough to guess.
+	private function find_page_with_words( $url ) {
+		global $wpdb;
+		$words = array_unique( explode( '-', sanitize_title( basename( (string) wp_parse_url( $url, PHP_URL_PATH ) ) ) ) );
+		$words = array_values( array_filter( $words, function( $word ) { return mb_strlen( $word ) >= 3; } ) );
+		$types = get_post_types( array( 'public' => true ) );
+		unset( $types['attachment'] );
+		if ( count( $words ) < 2 || empty( $types ) ) { return null; }
+		$likes = implode( ' AND ', array_fill( 0, count( $words ), "CONCAT( '-', post_name, '-' ) LIKE %s" ) );
+		$types_in = implode( ',', array_fill( 0, count( $types ), '%s' ) );
+		// The shortest is the closest.
+		$rows = $wpdb->get_results( $wpdb->prepare(
+			"SELECT ID FROM $wpdb->posts WHERE post_status = 'publish' AND post_type IN ($types_in) AND $likes ORDER BY CHAR_LENGTH( post_name ), ID DESC LIMIT 3",
+			...array_values( $types ), ...array_map( function( $word ) use ( $wpdb ) { return '%-' . $wpdb->esc_like( $word ) . '-%'; }, $words )
+		) );
+		foreach ( $rows as $row ) {
+			$target = wp_parse_url( (string) get_permalink( $row->ID ), PHP_URL_PATH );
+			// Not the 404 itself.
+			if ( $target && untrailingslashit( $target ) !== untrailingslashit( $url ) ) {
+				return array( 'url' => $target, 'title' => get_the_title( $row->ID ) );
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * The page this address was probably meant for: one with the same words, or a similar slug, or the page above it
+	 * (/ai-engine/old-page → /ai-engine). Null otherwise.
+	 */
+	private function suggest_target( $url ) {
+		$found = $this->find_page_with_words( $url );
+		if ( $found ) { return $found; }
+		for ( $path = untrailingslashit( (string) wp_parse_url( $url, PHP_URL_PATH ) ); trim( $path, '/' ) !== '' && $path !== '.'; $path = dirname( $path ) ) {
+			$slugs = $this->slugs_like( $path );
+			$pages = $this->find_pages( $slugs );
+			foreach ( $slugs as $slug ) {
+				$link = isset( $pages[ $slug ] ) ? get_permalink( $pages[ $slug ] ) : '';
+				$target = $link ? wp_parse_url( $link, PHP_URL_PATH ) : '';
 				// Never suggest the 404 itself (a trailing-slash twin, for example).
-				if ( $path && untrailingslashit( $path ) !== untrailingslashit( $url ) ) {
-					return array( 'url' => $path, 'title' => get_the_title( (int) $id ) );
+				if ( $target && untrailingslashit( $target ) !== untrailingslashit( $url ) ) {
+					return array( 'url' => $target, 'title' => get_the_title( $pages[ $slug ] ) );
 				}
 			}
-			array_pop( $words );
 		}
 		return null;
 	}
@@ -935,6 +1047,8 @@ class Meow_MWSEO_Modules_Redirects
 				$days
 			) );
 		}
+		// The ids start again from 1.
+		delete_option( self::JUDGED_OPTION );
 		return (int) $wpdb->query( "TRUNCATE TABLE $this->log_404_table" );
 	}
 

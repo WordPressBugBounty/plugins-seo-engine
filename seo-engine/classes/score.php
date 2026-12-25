@@ -198,17 +198,7 @@ class Meow_MWSEO_Score {
 			'links' => ['internal' => [], 'external' => []],
 		];
 
-		// Word count with CJK fallback
-		$word_count = str_word_count( $analysis['content'] );
-
-		// CJK override: If content is mostly CJK and word count is near zero, estimate from character length
-		if ( $word_count < 10 && $this->core->is_mostly_cjk( $analysis['content'], 0.9 ) ) {
-			// Estimate word count: each CJK character ≈ 0.6 words (conservative multiplier)
-			$char_length = mb_strlen( $analysis['content'], 'UTF-8' );
-			$word_count = max( 1, floor( $char_length * 0.6 ) );
-		}
-
-		$analysis['word_count'] = $word_count;
+		$analysis['word_count'] = $this->core->count_words( $analysis['content'] );
 
 		// Extract images
 		preg_match_all( '/<img[^>]+>/i', $analysis['content_html'], $images );

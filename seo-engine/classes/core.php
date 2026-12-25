@@ -109,12 +109,13 @@ class Meow_MWSEO_Core
 		}
 		if ( $use_content_seo && $use_seo_metadata && $render_frontend_meta ) {
 			add_action( 'wp_head', [ $this, 'render_description' ], 99, 0 );
-			add_action( 'wp_head', [ $this, 'render_canonical' ], 99, 0 );
+			add_action( 'wp_head', [ $this, 'render_canonical' ], 9, 0 );
 		}
 
 		add_action( 'init', [ $this, 'reject_gptbot_user_agent' ], 99, 0 );
 
-		$this->maybe_schedule_daily_insight();
+		$this->unschedule_daily_insight();
+		$this->schedule_recheck();
 
 		// Live content: when enabled, the analyzed content is the actual rendered page
 		// (handles all page builders) instead of the raw post_content.
@@ -460,6 +461,50 @@ class Meow_MWSEO_Core
 	}
 
 
+	// Scores used to stay as old as the last click on "Check again" (411 days on haikyo.org, 12-2026).
+	// A few pages are checked again each hour, the oldest first. Without AI, always: nobody is there to agree to pay.
+	const RECHECK_AFTER = 30 * DAY_IN_SECONDS;
+
+	private function schedule_recheck() {
+		add_action( 'mwseo_recheck_pages', array( $this, 'recheck_old_pages' ) );
+		$enabled = $this->get_option( 'content_seo', false ) && $this->get_option( 'recheck_old_pages', true );
+		$next = wp_next_scheduled( 'mwseo_recheck_pages' );
+		if ( $enabled && !$next ) {
+			wp_schedule_event( time() + HOUR_IN_SECONDS, 'hourly', 'mwseo_recheck_pages' );
+		}
+		else if ( !$enabled && $next ) {
+			wp_clear_scheduled_hook( 'mwseo_recheck_pages' );
+		}
+	}
+
+	function recheck_old_pages() {
+		global $wpdb;
+		$types = array_intersect( (array) $this->get_option( 'select_post_types', [ 'post', 'page' ] ), get_post_types( [ 'public' => true ] ) );
+		if ( empty( $types ) ) {
+			return;
+		}
+		$in = implode( ',', array_fill( 0, count( $types ), '%s' ) );
+		// Only the pages checked before, like after an update: never a surprise scan of the whole site.
+		$ids = $wpdb->get_col( $wpdb->prepare(
+			"SELECT p.ID FROM $wpdb->posts p
+			INNER JOIN $wpdb->postmeta a ON a.post_id = p.ID AND a.meta_key = '_mwseo_analysis'
+			LEFT JOIN $wpdb->postmeta u ON u.post_id = p.ID AND u.meta_key = '_mwseo_updated'
+			LEFT JOIN $wpdb->postmeta s ON s.post_id = p.ID AND s.meta_key = '_mwseo_status'
+			WHERE p.post_status = 'publish' AND p.post_type IN ($in) AND COALESCE( CAST(u.meta_value AS UNSIGNED), 0 ) < %d AND ( s.meta_value IS NULL OR s.meta_value <> 'skip' )
+			ORDER BY COALESCE( CAST(u.meta_value AS UNSIGNED), 0 ) LIMIT 20",
+			...array_values( $types ), ...[ time() - self::RECHECK_AFTER ]
+		) );
+		$end = time() + 15;
+		foreach ( $ids as $id ) {
+			// Written first: a page that breaks the check would come first again each hour, and block the others.
+			update_post_meta( $id, '_mwseo_updated', time() );
+			$this->calculate_seo_score( get_post( $id ), 'quick' );
+			if ( time() >= $end ) {
+				break;
+			}
+		}
+	}
+
 	// Decides whether or not the post is SEO-friendly or not.
 	function calculate_seo_score( $post, $analysis_type = 'full' ) {
 		global $mwseo_score;
@@ -520,7 +565,7 @@ class Meow_MWSEO_Core
 
 		if ( $overall >= 70 ) {
 			$emoji = '🟢';
-			$label = __( 'Great', 'seo-engine' );
+			$label = __( 'Good', 'seo-engine' );
 		} elseif ( $overall >= 40 ) {
 			$emoji = '🟠';
 			$label = __( 'Could improve', 'seo-engine' );
@@ -620,7 +665,7 @@ class Meow_MWSEO_Core
 			return 'Acceptable';
 		}
 		else if ( $score >= 75 && $score < 90 ) {
-			return 'Great';
+			return 'Good';
 		}
 		else if ( $score >= 90 && $score <= 100 ) {
 			return 'Excellent';
@@ -1082,6 +1127,8 @@ class Meow_MWSEO_Core
 		}
 		$canonical = get_post_meta( $post->ID, '_mwseo_canonical', true );
 		if ( !empty( $canonical ) ) {
+			// The one of WordPress comes right after: with two different ones, Google follows none.
+			remove_action( 'wp_head', 'rel_canonical' );
 			echo '<link class="mwseo-canonical" rel="canonical" href="' . esc_url( $canonical ) . '" />';
 		}
 	}
@@ -1685,6 +1732,7 @@ class Meow_MWSEO_Core
 			'full_analysis' => true, // Enable Full Analysis with Intelligence checks
 			'ai_env' => '', // Which AI of AI Engine to use; empty for its default one
 			'daily_insights' => true,
+			'recheck_old_pages' => true,
 			'woocommerce_assistant' => false,
 			'woo_assistant_instructions' => '',
 			'select_magic_fix' => [
@@ -2194,6 +2242,33 @@ class Meow_MWSEO_Core
 
 	#region Utilities
 
+	// The other SEO plugins that left something to bring over. Their data and not the plugin: most people
+	// turn off the old one before they try a new one, and the imports only read the database.
+	function get_importable_seo_plugins() {
+		global $wpdb;
+		$left = [
+			'yoast' => [ 'wpseo_titles', '_yoast_wpseo_title', '_yoast_wpseo_metadesc' ],
+			'rank_math' => [ 'rank-math-options-titles', 'rank_math_title', 'rank_math_description' ],
+			'seopress' => [ 'seopress_titles_option_name', '_seopress_titles_title', '_seopress_titles_desc' ],
+		];
+		return array_map( function( $keys ) use ( $wpdb ) {
+			return get_option( $keys[0] ) !== false
+				|| (bool) $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$wpdb->postmeta} WHERE meta_key IN ( %s, %s ) LIMIT 1", $keys[1], $keys[2] ) );
+		}, $left );
+	}
+
+	// What somebody wrote here since is never replaced: an import can be done again, or years later.
+	private function fill_empty_seo( $post_id, $title, $excerpt, $keywords ) {
+		$keywords = array_slice( array_filter( array_map( 'trim', explode( ',', (string) $keywords ) ), 'strlen' ), 0, 5 );
+		$values = [ $this->meta_key_seo_title => $title, $this->meta_key_seo_excerpt => $excerpt, $this->meta_key_seo_keywords => $keywords ];
+		foreach ( $values as $key => $value ) {
+			if ( !empty( $value ) && empty( get_post_meta( $post_id, $key, true ) ) ) {
+				// update_post_meta() unslashes: slash first, or backslashes get lost.
+				update_post_meta( $post_id, $key, wp_slash( $value ) );
+			}
+		}
+	}
+
 	function import_yoast() {
 		// For all the selected post types, get the _yoast_wpseo_title & _yoast_wpseo_metadesc	and import them to _kiss_seo_title & _kiss_seo_excerpt
 		// TODO: Migrate to _mwseo_title & _mwseo_excerpt
@@ -2219,18 +2294,7 @@ class Meow_MWSEO_Core
 			$yoast_excerpt = $this->yoast_replace_vars( get_post_meta( $post->ID, '_yoast_wpseo_metadesc', true ), $post );
 			$yoast_keywords = get_post_meta( $post->ID, '_yoast_wpseo_focuskw', true );
 
-			if ( !empty( $yoast_title ) ) {
-				update_post_meta( $post->ID, $this->meta_key_seo_title, $yoast_title );
-			}
-			if ( !empty( $yoast_excerpt ) ) {
-				update_post_meta( $post->ID, $this->meta_key_seo_excerpt, $yoast_excerpt );
-			}
-			if ( !empty( $yoast_keywords ) ) {
-				$keywords = explode( ',', $yoast_keywords );
-				$keywords = array_slice( $keywords, 0, 5 );
-				
-				update_post_meta( $post->ID, $this->meta_key_seo_keywords, $keywords );
-			}
+			$this->fill_empty_seo( $post->ID, $yoast_title, $yoast_excerpt, $yoast_keywords );
 		}
 
 		// Pages set to "No" in Yoast's "Allow search engines to show this page" stay hidden.
@@ -2713,16 +2777,7 @@ class Meow_MWSEO_Core
 			$title = $this->seopress_replace_vars( get_post_meta( $post->ID, '_seopress_titles_title', true ), $post );
 			$excerpt = $this->seopress_replace_vars( get_post_meta( $post->ID, '_seopress_titles_desc', true ), $post );
 
-			if ( !empty( $title ) ) {
-				update_post_meta( $post->ID, $this->meta_key_seo_title, $title );
-			}
-			if ( !empty( $excerpt ) ) {
-				update_post_meta( $post->ID, $this->meta_key_seo_excerpt, $excerpt );
-			}
-			if ( !empty( $keywords ) ) {
-				$keywords = array_slice( array_map( 'trim', explode( ',', $keywords ) ), 0, 5 );
-				update_post_meta( $post->ID, $this->meta_key_seo_keywords, $keywords );
-			}
+			$this->fill_empty_seo( $post->ID, $title, $excerpt, $keywords );
 		}
 
 		return array(
@@ -2819,6 +2874,19 @@ class Meow_MWSEO_Core
 	// Returns a human-readable language name for AI prompts.
 	// Falls back to the global 'language' option when no multilingual plugin is
 	// active or the post has no language assigned.
+	// The words of a text, in any alphabet. Not str_word_count(): it cuts words at each accent, drops the
+	// numbers, and finds no word at all in Russian, Greek or Arabic.
+	function get_words( $text ) {
+		return preg_match_all( '/[\p{L}\p{N}][\p{L}\p{M}\p{N}\'’\-]*/u', (string) $text, $found ) ? $found[0] : [];
+	}
+
+	// Chinese, Japanese and Korean are not cut in words: a character counts for 0.6.
+	function count_words( $text ) {
+		$cjk = '/[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}ー]/u';
+		$characters = (int) preg_match_all( $cjk, (string) $text );
+		return count( $this->get_words( $characters ? preg_replace( $cjk, ' ', $text ) : $text ) ) + (int) ceil( $characters * 0.6 );
+	}
+
 	function get_post_language_name( $post_id ) {
 		$post_locale = null;
 		if ( function_exists( 'pll_get_post_language' ) ) {
@@ -2845,6 +2913,17 @@ class Meow_MWSEO_Core
 		// Escape hatch for setups we don't detect (custom or unsupported
 		// multilingual plugins): return the language AI should write in.
 		return apply_filters( 'mwseo_post_language_name', $name, $post_id, $post_locale );
+	}
+
+	// The address of the site the visitor is on.
+	function get_site_home() {
+		$home = home_url( '/' );
+		// Polylang and WPML can give each language its own domain, and home_url() keeps the main one. Said in the
+		// schema, it told Google and AI that the French site lives at the address of the English one.
+		// With the languages in folders (/fr/), it is one site: the address stays the same for all.
+		$translated = function_exists( 'pll_home_url' ) ? pll_home_url() : ( defined( 'ICL_SITEPRESS_VERSION' ) ? apply_filters( 'wpml_home_url', $home ) : '' );
+		$host = wp_parse_url( (string) $translated, PHP_URL_HOST );
+		return $host && $host !== wp_parse_url( $home, PHP_URL_HOST ) ? trailingslashit( $translated ) : $home;
 	}
 
 	/**
@@ -3485,6 +3564,8 @@ class Meow_MWSEO_Core
 		return [
 			'redirect_url' => $this->get_google_redirect_url(),
 			'property_id' => $property_id,
+			// So that the screens know at once, instead of drawing visitors and taking them back.
+			'is_connected' => isset( $this->googleanalytics_module ) && $this->googleanalytics_module->has_tokens(),
 		];
 	}
 
@@ -3699,6 +3780,14 @@ class Meow_MWSEO_Core
 	}
 
 	// TODO [2025]: Refactor to unified analytics provider interface
+	function get_google_analytics_sources( $before, $start_date, $end_date, $pattern ) {
+		return isset( $this->googleanalytics_module ) ? $this->googleanalytics_module->get_sources( $before, $start_date, $end_date, $pattern ) : null;
+	}
+
+	function get_plausible_analytics_sources( $before, $start_date, $end_date, $is_wanted ) {
+		return isset( $this->plausibleanalytics_module ) ? $this->plausibleanalytics_module->get_sources( $before, $start_date, $end_date, $is_wanted ) : null;
+	}
+
 	function get_google_analytics_summary( $start_date = null, $end_date = null ) {
 		if ( !isset( $this->googleanalytics_module ) ) {
 			return array();
@@ -3842,17 +3931,11 @@ class Meow_MWSEO_Core
 
 	#region Daily Insights
 
-	// Daily Insights used to be generated only when someone clicked Refresh on the dashboard, so they
-	// silently went months stale (164 days on meowapps.com, 10-2026). A real daily cron now keeps them fresh.
-	function maybe_schedule_daily_insight() {
-		add_action( 'mwseo_daily_insight', array( $this, 'run_daily_insight' ) );
-		$enabled = $this->get_option( 'content_seo', false ) && $this->get_option( 'daily_insights', true );
-		$next = wp_next_scheduled( 'mwseo_daily_insight' );
-		if ( $enabled && !$next ) {
-			wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', 'mwseo_daily_insight' );
-		}
-		else if ( !$enabled && $next ) {
-			wp_unschedule_event( $next, 'mwseo_daily_insight' );
+	// The advice was written by a daily cron until 1.1.1, and used the AI credit of sites where nobody
+	// opened SEO Engine. Never put it back in a cron: it is written when the Dashboard is opened.
+	private function unschedule_daily_insight() {
+		if ( wp_next_scheduled( 'mwseo_daily_insight' ) ) {
+			wp_clear_scheduled_hook( 'mwseo_daily_insight' );
 		}
 	}
 
@@ -3908,24 +3991,35 @@ class Meow_MWSEO_Core
 		return reset( $models )['model'] ?? '';
 	}
 
-	function run_daily_insight() {
-		if ( !class_exists( 'Meow_MWAI_Core' ) ) {
-			return;
+	// Whether opening the Dashboard should ask for a new advice: once a day at most (day of the site),
+	// counting the ones asked by hand and the ones that failed, as they can cost credit too.
+	function is_daily_insight_due() {
+		if ( !class_exists( 'Meow_MWAI_Core' ) || !$this->get_option( 'content_seo', false ) || !$this->get_option( 'daily_insights', true ) ) {
+			return false;
 		}
-		// Skip if a fresh one exists already (someone clicked Refresh today).
-		$generated_at = $this->get_option( 'daily_insight_generated_at', null );
-		if ( $generated_at && strtotime( get_gmt_from_date( $generated_at ) . ' UTC' ) > time() - 20 * HOUR_IN_SECONDS ) {
-			return;
+		$today = current_time( 'Y-m-d' );
+		return substr( (string) $this->get_option( 'daily_insight_generated_at', '' ), 0, 10 ) !== $today
+			&& get_option( 'mwseo_daily_insight_day' ) !== $today;
+	}
+
+	// The advice for someone who opens the Dashboard. Returns null when today's was already asked.
+	function open_daily_insight() {
+		// update_option() is false when the value is already there: with two tabs open, only one asks.
+		if ( !$this->is_daily_insight_due() || !update_option( 'mwseo_daily_insight_day', current_time( 'Y-m-d' ), false ) ) {
+			return null;
 		}
 		$result = $this->generate_daily_insight();
-		if ( is_wp_error( $result ) && $result->get_error_code() !== 'no_posts' ) {
-			$this->log( '❌ Daily Insight (cron) error: ' . $result->get_error_message() );
+		// The AI was not asked: the advice can still come today, once pages are checked.
+		if ( is_wp_error( $result ) && $result->get_error_code() === 'no_posts' ) {
+			delete_option( 'mwseo_daily_insight_day' );
+			return null;
 		}
+		return $result;
 	}
 
 	/**
 	 * Asks AI Engine for the message of the day about low-scoring posts, stores it, and returns
-	 * [ text, generated_at, generated_at_ts ] or a WP_Error. Used by the cron and by Refresh.
+	 * [ text, generated_at, generated_at_ts ] or a WP_Error. Used when the Dashboard is opened and by "Another one".
 	 */
 	function generate_daily_insight() {
 		if ( !class_exists( 'Meow_MWAI_Core' ) ) {
@@ -3974,7 +4068,7 @@ class Meow_MWSEO_Core
 			foreach ( $posts as $post ) {
 				$score = get_post_meta( $post->ID, '_mwseo_score', true );
 				$codes = get_post_meta( $post->ID, '_mwseo_codes', true );
-				// Not get_edit_post_link(): it returns null without a logged-in editor, which is always the case in cron.
+				// Not get_edit_post_link(): it returns null when the user can't edit that post.
 				$edit_link = admin_url( 'post.php?post=' . $post->ID . '&action=edit' );
 
 				// Format issue codes to be human-readable
@@ -4023,8 +4117,8 @@ class Meow_MWSEO_Core
 			$insight_text = $mwai->simpleTextQuery( $prompt, $this->ai_params() );
 
 			$now = current_time( 'mysql' );
-			$this->update_option( 'daily_insight_text', $insight_text );
-			$this->update_option( 'daily_insight_generated_at', $now );
+			// The AI takes a while: patch_options() keeps the settings changed in the meantime.
+			$this->patch_options( [ 'daily_insight_text' => $insight_text, 'daily_insight_generated_at' => $now ] );
 
 			return [
 				'text' => $insight_text,

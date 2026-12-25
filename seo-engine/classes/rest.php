@@ -481,6 +481,11 @@ class Meow_MWSEO_Rest
 				'permission_callback' => array( $this->core, 'can_access_settings' ),
 				'callback' => array( $this, 'rest_get_analytics_summary' )
 			) );
+			register_rest_route( $this->namespace, '/analytics/chatbots', array(
+				'methods' => 'POST',
+				'permission_callback' => array( $this->core, 'can_access_settings' ),
+				'callback' => array( $this, 'rest_get_chatbot_visits' )
+			) );
 			register_rest_route( $this->namespace, '/analytics/realtime', array(
 				'methods' => 'POST',
 				'permission_callback' => array( $this->core, 'can_access_settings' ),
@@ -2573,7 +2578,8 @@ class Meow_MWSEO_Rest
 	}
 
 	function rest_generate_daily_insight( $request ) {
-		$result = $this->core->generate_daily_insight();
+		// 'auto' is the Dashboard being opened, once a day at most. Without it, someone asked for another one.
+		$result = $request->get_param( 'auto' ) ? $this->core->open_daily_insight() : $this->core->generate_daily_insight();
 		if ( is_wp_error( $result ) ) {
 			$status = $result->get_error_data();
 			return $this->error_response( $result->get_error_message(), $result->get_error_code(), is_int( $status ) ? $status : 500 );
@@ -2582,6 +2588,7 @@ class Meow_MWSEO_Rest
 	}
 
 	function rest_get_daily_insight( $request ) {
+		$due = $this->core->is_daily_insight_due();
 		$text = $this->core->get_option( 'daily_insight_text', null );
 		$generated_at = $this->core->get_option( 'daily_insight_generated_at', null );
 
@@ -2589,7 +2596,8 @@ class Meow_MWSEO_Rest
 			return $this->success_response( [
 				'text' => null,
 				'generated_at' => null,
-				'generated_at_ts' => null
+				'generated_at_ts' => null,
+				'due' => $due
 			] );
 		}
 
@@ -2600,7 +2608,8 @@ class Meow_MWSEO_Rest
 		return $this->success_response( [
 			'text' => $text,
 			'generated_at' => $generated_at,
-			'generated_at_ts' => $ts
+			'generated_at_ts' => $ts,
+			'due' => $due
 		] );
 	}
 
@@ -3501,6 +3510,7 @@ class Meow_MWSEO_Rest
 				'overview' => $mod->get_overview(),
 				'surfaces' => $mod->get_surfaces(),
 				'options'  => $mod->get_surfaces_options(),
+				'cost'     => $mod->estimate_scan_cost( 1 ),
 			) );
 		} catch ( Exception $e ) {
 			return $this->error_response( $e->getMessage(), 'exception', 500 );
@@ -3569,6 +3579,7 @@ class Meow_MWSEO_Rest
 				'competitors' => $mod->get_brand_competitors( $id ),
 				'transcripts' => $mod->get_brand_transcripts( $id ),
 				'timeseries'  => $mod->get_brand_timeseries( $id ),
+				'elsewhere'   => $mod->get_brand_elsewhere( $id ),
 			) );
 		} catch ( Exception $e ) {
 			return $this->error_response( $e->getMessage(), 'exception', 500 );
@@ -3696,6 +3707,21 @@ class Meow_MWSEO_Rest
 				'success' => false,
 				'message' => $e->getMessage()
 			], 500 );
+		}
+	}
+
+	function rest_get_chatbot_visits( $request ) {
+		$params = $request->get_json_params();
+		$day = function( $name, $default ) use ( $params ) {
+			return preg_match( '/^\d{4}-\d{2}-\d{2}$/', (string) ( $params[ $name ] ?? '' ) ) ? $params[ $name ] : $default;
+		};
+		try {
+			$chatbots = new Meow_MWSEO_Modules_Chatbots( $this->core );
+			$data = $chatbots->get_report( $day( 'start_date', wp_date( 'Y-m-d', strtotime( '-27 days' ) ) ), $day( 'end_date', wp_date( 'Y-m-d' ) ) );
+			return new WP_REST_Response( [ 'success' => true, 'data' => $data ], 200 );
+		}
+		catch ( Exception $e ) {
+			return new WP_REST_Response( [ 'success' => false, 'message' => $e->getMessage() ], 500 );
 		}
 	}
 

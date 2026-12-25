@@ -424,6 +424,21 @@ class Meow_MWSEO_MCP {
     ];
 
     $tools[] = [
+      'name' => 'mwseo_get_chatbot_visits',
+      'description' => 'Get the people sent to the site by AI chatbots (ChatGPT, Claude, Perplexity, Gemini, Copilot...): somebody clicked a link in an answer. Returns the visits, the same number of days before to compare, each chatbot, and the pages they arrived on. Not the AI robots that read the site: use mwseo_bot_mix for those. The truth is higher: the apps of the chatbots often do not say where a visitor comes from. Works with Google Analytics, Plausible and Private Analytics, not with Matomo.',
+      'category' => 'SEO Engine',
+      'accessLevel' => 'read',
+      'inputSchema' => [
+        'type' => 'object',
+        'properties' => [
+          'days' => [ 'type' => 'integer', 'description' => 'How many days, until today. Default 28, at most 365.' ],
+          'limit' => [ 'type' => 'integer', 'description' => 'How many pages. Default 20, at most 100.' ]
+        ],
+        'required' => []
+      ]
+    ];
+
+    $tools[] = [
       'name' => 'mwseo_get_analytics_top_countries',
       'description' => 'List the countries visitors come from, by traffic. Needs Google Analytics or Plausible; Private Analytics returns an error.',
       'category' => 'SEO Engine',
@@ -1713,6 +1728,12 @@ class Meow_MWSEO_MCP {
 
           return [ 'success' => true, 'data' => $data ];
 
+        case 'mwseo_get_chatbot_visits':
+          $days = min( 365, max( 1, (int) ( $args['days'] ?? 28 ) ) );
+          $chatbots = new Meow_MWSEO_Modules_Chatbots( $this->core );
+          $data = $chatbots->get_summary( wp_date( 'Y-m-d', strtotime( '-' . ( $days - 1 ) . ' days' ) ), wp_date( 'Y-m-d' ), min( 100, max( 1, (int) ( $args['limit'] ?? 20 ) ) ) );
+          return $data ? [ 'success' => true, 'data' => $data ] : [ 'success' => false, 'error' => 'The visitor counter of this site is off, not connected, or cannot tell where visitors come from.' ];
+
         case 'mwseo_get_analytics_top_countries':
           // Use source-agnostic method (respects Display Source setting)
           $top_posts = $this->core->get_top_posts( [] );
@@ -2324,7 +2345,7 @@ class Meow_MWSEO_MCP {
             $scanned++;
 
             $stripped = strip_tags( $candidate->post_content );
-            $word_count = str_word_count( $stripped );
+            $word_count = $this->core->count_words( $stripped );
             if ( $word_count === 0 && mb_strlen( $stripped ) > 0 ) {
               // CJK / non-Latin fallback: rough proxy via character count.
               $word_count = (int) ( mb_strlen( $stripped ) / 2 );
@@ -2462,9 +2483,9 @@ class Meow_MWSEO_MCP {
             : '';
 
           $prompt = sprintf(
-            "Write %d distinct, compelling SEO title candidates for the post below. Titles must:\n" .
+            "Write %d distinct SEO title candidates for the post below. Titles must:\n" .
             "- Be 30 to 70 characters\n" .
-            "- Be specific and click-worthy (no clickbait, no all-caps)\n" .
+            "- Be specific (no clickbait, no all-caps). " . Meow_MWSEO_Modules_Suggestions::TITLE_RULE . "\n" .
             "- Avoid emoji and trailing punctuation\n" .
             "%s\n" .
             "\nCurrent title: %s\nPost content sample: %s\n\nReturn ONLY a JSON array of strings, nothing else.",
@@ -2832,12 +2853,15 @@ class Meow_MWSEO_MCP {
               'sentiment'    => isset( $m['sentiment'] ) ? $m['sentiment'] : null,
               'confused'      => $m['confused'] ?? 0,
               'confused_with' => $m['confused_with'] ?? array(),
+              'wrong_address_answers' => $m['lost'] ?? 0,
+              'wrong_addresses' => $m['wrong_addresses'] ?? array(),
+              'named_elsewhere' => $m['elsewhere'] ?? 0,
               'last_scan_at' => $b['last_scan_at'],
             );
           }
           return [ 'success' => true, 'data' => array(
             'brands' => $brands,
-            'note'   => 'Scores measure what AI models answer from memory, or after a web search for the providers where it is on (never Gemini). "confused" is how many checks took the brand for a namesake, "confused_with" which ones. 0 means the brand was never mentioned. "mentions" is how many checks named the brand, "citations" how many also linked to it: a mention without a citation rarely turns into a click.',
+            'note'   => 'Scores measure what AI models answer from memory, or after a web search for the providers where it is on (never Gemini). "confused" is how many checks took the brand for a namesake, "confused_with" which ones. "wrong_addresses" are web addresses the answers give for the brand that are not its own: people who follow them never arrive. "named_elsewhere" is how many answers to questions about the other tracked brands name it too; these do not count in the score. A score of 0 means the brand was never mentioned. "mentions" is how many checks named the brand, "citations" how many also linked to it: a mention without a citation rarely turns into a click.',
           ) ];
         }
 
@@ -2859,10 +2883,13 @@ class Meow_MWSEO_MCP {
               'score'    => $brand['score'],
               'confused'      => $brand['metrics']['confused'],
               'confused_with' => $brand['metrics']['confused_with'],
+              'wrong_addresses' => $brand['metrics']['wrong_addresses'],
             ),
             'queries'     => $mod->get_brand_queries( $brand_id ),
             'competitors' => $mod->get_brand_competitors( $brand_id ),
             'timeseries'  => $mod->get_brand_timeseries( $brand_id ),
+            // Named in answers to questions about the other brands. The full answers are on the screen.
+            'named_elsewhere' => array_map( function( $row ) { unset( $row['raw_answer'] ); return $row; }, $mod->get_brand_elsewhere( $brand_id ) ),
           ) ];
         }
 

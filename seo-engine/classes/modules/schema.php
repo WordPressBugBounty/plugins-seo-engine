@@ -89,7 +89,7 @@ class Meow_MWSEO_Modules_Schema
 
 	private function id( $fragment )
 	{
-		return home_url( '/' ) . '#' . $fragment;
+		return $this->core->get_site_home() . '#' . $fragment;
 	}
 
 	// Filters receive a node, and older callbacks may add an @context: it has no place inside @graph.
@@ -216,7 +216,7 @@ class Meow_MWSEO_Modules_Schema
 			return array( 'type' => 'WebPage', 'url' => !empty( $canonical ) ? $canonical : get_permalink( $object ), 'post' => $object, 'term' => null );
 		}
 		if ( is_front_page() ) {
-			return array( 'type' => 'CollectionPage', 'url' => home_url( '/' ), 'post' => null, 'term' => null );
+			return array( 'type' => 'CollectionPage', 'url' => $this->core->get_site_home(), 'post' => null, 'term' => null );
 		}
 		if ( is_home() && ( $page_for_posts = (int) get_option( 'page_for_posts' ) ) ) {
 			return array( 'type' => 'CollectionPage', 'url' => get_permalink( $page_for_posts ), 'post' => null, 'term' => null );
@@ -340,7 +340,7 @@ class Meow_MWSEO_Modules_Schema
 			'@type' => 'Organization',
 			'@id' => $this->id( 'organization' ),
 			'name' => $name,
-			'url' => home_url( '/' ),
+			'url' => $this->core->get_site_home(),
 		);
 		$fields = array(
 			'legalName' => 'schema_org_legal_name',
@@ -517,14 +517,14 @@ class Meow_MWSEO_Modules_Schema
 		$node = array(
 			'@type' => 'WebSite',
 			'@id' => $this->id( 'website' ),
-			'url' => home_url( '/' ),
+			'url' => $this->core->get_site_home(),
 			'name' => wp_strip_all_tags( get_bloginfo( 'name' ) ),
 			'publisher' => array( '@id' => $this->id( 'organization' ) ),
 			'potentialAction' => array(
 				'@type' => 'SearchAction',
 				'target' => array(
 					'@type' => 'EntryPoint',
-					'urlTemplate' => home_url( '/?s={search_term_string}' ),
+					'urlTemplate' => $this->core->get_site_home() . '?s={search_term_string}',
 				),
 				'query-input' => 'required name=search_term_string',
 			),

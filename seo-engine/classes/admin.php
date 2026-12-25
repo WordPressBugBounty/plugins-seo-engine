@@ -234,7 +234,8 @@ class Meow_MWSEO_Admin extends MeowKit_MWSEO_Admin {
 				'all_in_one' => defined( 'AIOSEO_VERSION' ) || class_exists( 'All_in_One_SEO_Pack' ),
 				'rank_math'  => class_exists( 'RankMath' ),
 				'seopress'   => defined( 'SEOPRESS_VERSION' ),
-			]
+			],
+			'importable_seo_plugins' => $full_access ? $this->core->get_importable_seo_plugins() : [],
 		];
 
 		wp_localize_script( 'seo_engine_seo', 'mwseo', $js );

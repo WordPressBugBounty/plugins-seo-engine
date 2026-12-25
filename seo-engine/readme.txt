@@ -4,7 +4,7 @@ Tags: seo, ai-seo, schema, sitemap, mcp
 Donate link: https://www.patreon.com/meowapps
 Requires at least: 6.0
 Tested up to: 7.2
-Stable tag: 1.1.1
+Stable tag: 1.1.2
 Requires PHP: 8.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -300,6 +300,15 @@ No. The Redirections & 404 module handles URL redirects (301, 302, 307, 308, 410
 Yes, and it is fully automatic. When you publish or update a post, SEO Engine instantly notifies Bing, Yandex, Naver and every IndexNow-compatible engine, so your content gets crawled right away instead of waiting. The verification key is generated and served for you; there is nothing to configure. Note that Google does not use IndexNow and keeps reading your sitemap instead.
 
 == Changelog ==
+
+= 1.1.2 (2026/12/25) =
+* Add: AI Visibility: warning when AI gives a wrong site address for a brand, brands named in answers about other brands, and the cost of a scan.
+* Add: Visitors: people sent by AI chatbots like ChatGPT, with the pages they arrive on.
+* Add: Editor: live SEO panel showing the score while writing.
+* Update: Content: better suggestions for broken links, import that finds Yoast, Rank Math and SEOPress even when they are off, plainer AI titles.
+* Update: Dashboard: advice of the day is written only when the Dashboard is opened, once a day at most, and no longer runs in the background.
+* Fix: Themes: pages stopping after the header with Neve, and themes that read Yoast settings when Yoast is off, including on PHP 8.4 and newer.
+* Fix: Word counts in other alphabets, doubled canonicals, and the site address in schema when each language has its own domain.
 
 = 1.1.1 (2026/12/24) =
 * Add: Write titles and descriptions for many pages at once with AI, based on what people really search.

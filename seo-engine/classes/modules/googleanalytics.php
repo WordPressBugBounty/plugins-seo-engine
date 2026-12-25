@@ -117,6 +117,11 @@ class Meow_MWSEO_Modules_GoogleAnalytics
 		return true;
 	}
 
+	// Whether it was connected, without asking Google: is_authenticated() can renew the token.
+	public function has_tokens() {
+		return !empty( $this->client_secret ) && !empty( $this->client_id ) && !empty( $this->current_refresh_token );
+	}
+
 	public function is_authenticated() {
 
 		if ( empty( $this->client_secret ) || empty( $this->client_id ) ) {
@@ -815,6 +820,47 @@ class Meow_MWSEO_Modules_GoogleAnalytics
 		$title = trim( (string) $title );
 		$own = (string) wp_parse_url( home_url(), PHP_URL_HOST );
 		return preg_match( '/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/', $title ) && ( $own === '' || stripos( $title, $own ) === false );
+	}
+
+	/**
+	 * The visits of the sources that match, day by day since $before, and the pages they arrived on since $start_date.
+	 * @return array|null { days: [ { date, source, host, visits } ], pages: [ { path, source, host, visits } ] }, null when not connected.
+	 */
+	public function get_sources( $before, $start_date, $end_date, $pattern ) {
+		if ( !$this->is_authenticated() || !$this->check_properties() ) {
+			return null;
+		}
+		$ask = function( $dimension, $from ) use ( $end_date, $pattern ) {
+			$response = $this->make_google_analytics_request( 'runReport', array(
+				'dateRanges' => array( array( 'startDate' => $from, 'endDate' => $end_date ) ),
+				'dimensions' => array( array( 'name' => $dimension ), array( 'name' => 'sessionSource' ), array( 'name' => 'hostName' ) ),
+				'metrics' => array( array( 'name' => 'sessions' ) ),
+				'dimensionFilter' => array( 'filter' => array(
+					'fieldName' => 'sessionSource',
+					'stringFilter' => array( 'matchType' => 'PARTIAL_REGEXP', 'value' => $pattern ),
+				) ),
+				'orderBys' => array( array( 'metric' => array( 'metricName' => 'sessions' ), 'desc' => true ) ),
+				'limit' => 10000,
+			) );
+			if ( !$response ) {
+				throw new Exception( $this->last_api_error ?: 'Google Analytics did not answer.' );
+			}
+			$rows = array();
+			foreach ( ( $response['rows'] ?? array() ) as $row ) {
+				list( $value, $source, $host ) = array_column( $row['dimensionValues'], 'value' );
+				if ( $this->is_noise_host( $host ) ) { continue; }
+				$rows[] = array( 'value' => $value, 'source' => $source, 'host' => $host, 'visits' => (int) $row['metricValues'][0]['value'] );
+			}
+			return $rows;
+		};
+		$days = array_map( function( $row ) {
+			return $row + array( 'date' => preg_replace( '/^(\d{4})(\d{2})(\d{2})$/', '$1-$2-$3', $row['value'] ) );
+		}, $ask( 'date', $before ) );
+		// Google calls "(not set)" the visits without a page.
+		$pages = array_filter( $ask( 'landingPage', $start_date ), function( $row ) { return $row['value'] !== '(not set)'; } );
+		return array( 'days' => $days, 'pages' => array_map( function( $row ) {
+			return $row + array( 'path' => '/' . ltrim( $row['value'], '/' ) );
+		}, $pages ) );
 	}
 
 	private function get_analytics_summary_from_api( $start_date, $end_date )
