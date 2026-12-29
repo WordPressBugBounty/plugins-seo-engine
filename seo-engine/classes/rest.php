@@ -1044,14 +1044,14 @@ class Meow_MWSEO_Rest
 		} while ( count( (array) $rows ) === 500 );
 
 		$front_id = (int) get_option( 'page_on_front' );
-		$in_page_list = array_flip( $this->core->get_page_list_linked_ids() );
+		$in_page_list = array_flip( $this->core->get_navigation_linked_ids() );
 		$orphans = [];
 		foreach ( array_chunk( $candidate_ids, 5000 ) as $chunk ) {
 			$in = implode( ',', array_map( 'intval', $chunk ) );
 			$rows = $wpdb->get_results( "SELECT ID, post_name FROM {$wpdb->posts} WHERE ID IN ($in)", ARRAY_A );
 			foreach ( (array) $rows as $r ) {
 				$pid = (int) $r['ID'];
-				if ( $pid === $front_id || isset( $in_page_list[ $pid ] ) ) continue; // Home URL, or listed by a Page List block.
+				if ( $pid === $front_id || isset( $in_page_list[ $pid ] ) ) continue; // Home URL, or in a menu.
 				$slug = strtolower( urldecode( $r['post_name'] ) );
 				$by_slug = $slug !== '' && isset( $linked[ $slug ] ) ? $linked[ $slug ] : null;
 				$by_id = isset( $linked[ '#' . $pid ] ) ? $linked[ '#' . $pid ] : null;
@@ -2235,7 +2235,10 @@ class Meow_MWSEO_Rest
 				. "Each action must be one short sentence. "
 				. "Reply with a JSON object: {\"actions\": [\"...\", \"...\"]}.";
 
-			$result = $mwai->simpleJsonQuery( $prompt, null, null, $this->core->ai_params() );
+			// Not simpleJsonQuery(): people read this, and AI Engine has another default model for JSON. On a site with
+			// only Gemini it could still be one of OpenAI: "The model 'gpt-5.6-luna' is not available" (wp.org 12-2026).
+			$reply = (string) $mwai->simpleTextQuery( $prompt, $this->core->ai_params() );
+			$result = preg_match( '/\{.*\}/s', $reply, $json ) ? json_decode( $json[0], true ) : null;
 			$actions = [];
 			if ( is_array( $result ) && !empty( $result['actions'] ) && is_array( $result['actions'] ) ) {
 				foreach ( array_slice( $result['actions'], 0, 6 ) as $action ) {

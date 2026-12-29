@@ -1,5 +1,5 @@
 <?php
-class Meow_MWSEO_Sitemap extends WP_Sitemaps_Provider
+class Meow_MWSEO_Sitemap
 {
   private $core = null;
 
@@ -23,39 +23,6 @@ class Meow_MWSEO_Sitemap extends WP_Sitemaps_Provider
       add_action( 'wp_after_insert_post', array( $this, 'create_sitemap_callback' ), 10, 3 );
       add_filter( 'robots_txt', array( $this, 'add_sitemap_to_robots' ), 10, 1 );
     }
-  }
-
-  public function get_url_list( $page, $post_type = null )
-  {
-    $urls = [];
-    $posts = get_posts( $this->core->apply_language_filter( [
-      'post_type' => $post_type,
-      'posts_per_page' => $this->core->get_option( 'sitemap_max_urls', 100 ),
-      'paged' => $page,
-      'fields' => 'ids',
-    ], 'all' ) );
-
-    foreach ( $posts as $post_id ) {
-      $urls[] = get_permalink( $post_id );
-    }
-
-    return $urls;
-  }
-
-  public function get_max_num_pages( $object_subtype = '' )
-  {
-    $post_type = $object_subtype;
-    $args = [
-      'post_type' => $post_type,
-      'posts_per_page' => $this->core->get_option( 'sitemap_post_max_pages', 100 ),
-      'fields' => 'ids',
-    ];
-    // A sitemap covers every language, and unlike get_url_list() below this is a
-    // WP_Query, so Bogo would narrow the count down to the site locale.
-    $args = $this->core->apply_language_filter( $args, 'all' );
-
-    $query = new WP_Query( $args );
-    return $query->max_num_pages;
   }
 
   public function add_sitemap_to_robots( $output )

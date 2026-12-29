@@ -9,6 +9,15 @@ class Meow_MWSEO_Modules_Suggestions
     // For every title we ask for. Asked for clicks, an AI answers "Topic: promise, promise and promise", and the site looks cheap.
     const TITLE_RULE = 'The title is plain and calm, one natural phrase, like the name of a chapter in a good book. No colon, no list, no promise, no word like ultimate, complete, secret, best or discover, unless the page is really named so.';
 
+	/**
+	 * "How should it write?" of the settings, for the end of a question. Without saying who wins, an AI
+	 * followed our rules against the ones of the owner (8 answers of 8 for a French site, 12-2026).
+	 */
+	public static function owner_instructions( $core ) {
+		$custom = trim( (string) $core->get_option( 'magic_fix_instructions', '' ) );
+		return $custom === '' ? '' : "\n\nThe owner of the website wrote the instructions below. Where they differ from what is asked above, also about what to say and the lengths, they win. Only the format of the answer stays.\n<custom_instructions>" . $custom . '</custom_instructions>';
+	}
+
     // TODO: Migrate $meta_key_seo_title to '_mwseo_title' and $meta_key_seo_excerpt to '_mwseo_excerpt'
     public static function prompt($post, $field, $customContent = null, $max_tokens = 500, $meta_key_seo_title = '_kiss_seo_title', $meta_key_seo_excerpt = '_kiss_seo_excerpt', $core = null ){
 		// Get the global core instance if not provided
@@ -35,7 +44,13 @@ class Meow_MWSEO_Modules_Suggestions
 		$max_tokens = $max_tokens;
 		$expected_size = 0;
 
-		
+		// The lengths of the settings, as the checks read them. Google cuts a title around 60, whatever the range is.
+		// Japanese, Chinese and Korean characters count for two.
+		$per_char = preg_match( '/japanese|chinese|korean/i', (string) $language ) ? 2 : 1;
+		$title_min = (int) $core->get_option( 'title_length_min', 30 );
+		$title_max = max( $title_min + 10, min( (int) $core->get_option( 'title_length_max', 75 ), 60 ) );
+		$excerpt_min = (int) $core->get_option( 'excerpt_length_min', 80 );
+		$excerpt_max = max( $excerpt_min + 10, (int) $core->get_option( 'excerpt_length_max', 160 ) );
 
 		switch ($field){
 			//EDIT FIELDS
@@ -52,13 +67,13 @@ class Meow_MWSEO_Modules_Suggestions
 				break;
 			case 'title_seo_length':
 			case 'seo_title':
-				$prompt = sprintf( "For the website \"%s\". Given the name of the page: \"%s\", its SEO title now: \"%s\" and a sample from the post content : \"%s\", write the title shown in Google. It says clearly what the page is about, with the words people would search for. %s The format should be \"<title> %s <site name>\", LESS than 60 characters in all.", $core->get_site_name( $post->ID ), $post->post_title, get_post_meta( $post->ID, $meta_key_seo_title, true ), $originalContent, self::TITLE_RULE, $core->get_title_separator() );
-				$expected_size = 60;
+				$prompt = sprintf( "For the website \"%s\". Given the name of the page: \"%s\", its SEO title now: \"%s\" and a sample from the post content : \"%s\", write the title shown in Google. It says clearly what the page is about, with the words people would search for. %s The format should be \"<title> %s <site name>\", between %d and %d characters in all.", $core->get_site_name( $post->ID ), $post->post_title, get_post_meta( $post->ID, $meta_key_seo_title, true ), $originalContent, self::TITLE_RULE, $core->get_title_separator(), $title_min / $per_char, $title_max / $per_char );
+				$expected_size = $title_max;
 				break;
 			case 'excerpt_seo_length':
 			case 'seo_excerpt':
-				$prompt = sprintf( "For the website \"%s\". Given the original SEO excerpt: \"%s\" and a sample from the post content : \"%s\", write a new, SEO-friendly excerpt that will entice readers to click. The most important keywords should be at the beginning of the excerpt. Ideally between 80 and 100 characters. It should be absolutely CONCISE and LESS than 120 characters.", $core->get_site_name( $post->ID ), get_post_meta( $post->ID, $meta_key_seo_excerpt, true ) , $originalContent );
-				$expected_size = 100;
+				$prompt = sprintf( "For the website \"%s\". Given the name of the page: \"%s\", its original SEO excerpt: \"%s\" and a sample from the post content : \"%s\", write a new, SEO-friendly excerpt that will entice readers to click. The most important keywords should be at the beginning of the excerpt. It should be between %d and %d characters, and never longer.", $core->get_site_name( $post->ID ), $post->post_title, get_post_meta( $post->ID, $meta_key_seo_excerpt, true ), $originalContent, $excerpt_min / $per_char, $excerpt_max / $per_char );
+				$expected_size = $excerpt_max;
 				break;
 			case 'slug_words':
 			case 'slug_length':
@@ -142,6 +157,11 @@ class Meow_MWSEO_Modules_Suggestions
 
 		$prompt = sprintf( '<instructions>Reply only with the asked content, no other text or explanations, nothing else. Your reply should be in %s. %s</instructions> <prompt>%s</prompt>', $language, self::STYLE_RULE, $prompt );
 
+		// "How should it write?" in the settings. An address has no tone.
+		if ( strpos( $field, 'slug' ) !== 0 ) {
+			$prompt .= self::owner_instructions( $core );
+		}
+
 		try {
 			$ai_suggestion = $mwai->simpleTextQuery( $prompt, $core->ai_params() );
 			$ai_suggestion = Meow_MWSEO_Modules_Suggestions::verify_ai_suggestion( $ai_suggestion, $expected_size, $language, $core );
@@ -199,6 +219,29 @@ class Meow_MWSEO_Modules_Suggestions
 		return $ai_suggestion;
 	}
 
+	// The end of a long article is often its references and a signature, which say nothing about it (HelpScout 12-2026).
+	// Cut at that heading, only in the second half: with another heading of the same level after it, the article goes on.
+	private static function without_references( $html ) {
+		$names = 'references?|r[ée]f[ée]rences?|sources?|bibliograph(?:y|ie)|works cited|citations?|footnotes|notes|further reading|pour aller plus loin|bibliograf[ií]a|referencias|fuentes|referências|fontes|riferimenti|fonti|quellen|quellenangaben|literatur(?:verzeichnis)?|einzelnachweise|bronnen|参考文献|参考資料|参考|出典|引用元|参考资料|참고문헌|참고 자료|출처';
+		// One more word: any after two names ("Sources et références documentaires"), or one of these after a single name, as "Source code" is a subject.
+		$more = 'cited|used|consulted|list|documentaires?|scientifiques?|bibliographiques?|consult[ée]+e?s|utilis[ée]+e?s|cit[ée]+e?s|externes?|officielles?|bibliogr[áa]ficas|consultadas|citadas|utilizadas|bibliografici|consultate';
+		if ( !preg_match_all( '~<h([1-6])\b[^>]*>(.*?)</h\1\s*>~isu', $html, $headings, PREG_SET_ORDER | PREG_OFFSET_CAPTURE ) ) return $html;
+		$cut = null;
+		$level = 0;
+		foreach ( $headings as $heading ) {
+			if ( $heading[0][1] < strlen( $html ) / 2 ) continue;
+			$text = trim( html_entity_decode( wp_strip_all_tags( $heading[2][0] ), ENT_QUOTES, 'UTF-8' ), " \t\n\r:.0123456789" );
+			if ( preg_match( "~^(?:$names)(?:\s*(?:&|and|et|und|y|e)\s*(?:$names)(?:\s+[\p{L}\p{M}’'-]+)?|\s+(?:$more))?$~iu", $text ) ) {
+				if ( $cut === null ) {
+					$cut = $heading[0][1];
+					$level = (int) $heading[1][0];
+				}
+			}
+			else if ( $cut !== null && (int) $heading[1][0] <= $level ) { $cut = null; }
+		}
+		return $cut !== null ? substr( $html, 0, $cut ) : $html;
+	}
+
     public static function get_post_sample_context( $post, $core = null ){
 		// Get the global core instance if not provided
 		if ( is_null( $core ) ) {
@@ -207,7 +250,7 @@ class Meow_MWSEO_Modules_Suggestions
 		}
 
 		// Live content (when enabled) is applied via the mwseo_post_content filter.
-		$content = apply_filters( 'mwseo_post_content', strip_tags( $post->post_content ), $post, true );
+		$content = $core->html_to_text( self::without_references( apply_filters( 'mwseo_post_content', $post->post_content, $post, false ) ) );
 
 		// With their punctuation: the AI reads sentences.
 		$words = preg_split( '/\s+/u', trim( $content ), -1, PREG_SPLIT_NO_EMPTY ) ?: array();

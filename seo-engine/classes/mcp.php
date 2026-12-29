@@ -425,7 +425,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_get_chatbot_visits',
-      'description' => 'Get the people sent to the site by AI chatbots (ChatGPT, Claude, Perplexity, Gemini, Copilot...): somebody clicked a link in an answer. Returns the visits, the same number of days before to compare, each chatbot, and the pages they arrived on. Not the AI robots that read the site: use mwseo_bot_mix for those. The truth is higher: the apps of the chatbots often do not say where a visitor comes from. Works with Google Analytics, Plausible and Private Analytics, not with Matomo.',
+      'description' => 'Get the people sent to the site by AI chatbots (ChatGPT, Claude, Perplexity, Gemini, Copilot...): somebody clicked a link in an answer. Returns the visits, the same number of days before to compare, each chatbot, and the pages they arrived on. Not the AI robots that read the site: use mwseo_bot_mix for those. The truth is higher: the apps of the chatbots often do not say where a visitor comes from. Works with Google Analytics, Plausible, Matomo and Private Analytics. Matomo gives the pages since its version 5.6.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -946,7 +946,7 @@ class Meow_MWSEO_MCP {
 
     $tools[] = [
       'name' => 'mwseo_get_orphan_pages',
-      'description' => 'Find published posts that no other post links to. By default only posts of 300 words or more; up to 2000 candidates are scanned per call.',
+      'description' => 'Find published posts that no menu and no text of another post links to. Lists made when a page is shown (blog page, categories, Query Loop) are not counted. By default only posts of 300 words or more; up to 2000 candidates are scanned per call.',
       'category' => 'SEO Engine',
       'accessLevel' => 'read',
       'inputSchema' => [
@@ -2338,7 +2338,7 @@ class Meow_MWSEO_MCP {
           $candidates = get_posts( $query_args );
           $orphans = [];
           $scanned = 0;
-          $page_list_ids = $this->core->get_page_list_linked_ids();
+          $page_list_ids = $this->core->get_navigation_linked_ids();
 
           global $wpdb;
           foreach ( $candidates as $candidate ) {

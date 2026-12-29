@@ -480,6 +480,52 @@ class Meow_MWSEO_Modules_MatomoAnalytics
 	}
 
 	/**
+	 * The visits sent by AI chatbots, day by day since $before, and the pages they arrived on since $start_date.
+	 * Matomo has a report for them since 5.5, with the pages since 5.6. Before, they are among the
+	 * other websites, or among the campaigns: ChatGPT adds utm_source=chatgpt.com to its links.
+	 * @param string $pattern The chatbots to look for in the websites and campaigns.
+	 * @return array|null { days: [ { date, source, visits } ], pages: [ { host, path, source, visits } ] }, null when not configured.
+	 */
+	public function get_sources( $before, $start_date, $end_date, $pattern ) {
+		if ( ! $this->is_configured() ) { return null; }
+		$by_day = array( 'period' => 'day', 'date' => $before . ',' . $end_date, 'filter_limit' => -1 );
+		$has_report = true;
+		try {
+			$reports = array( $this->make_request( 'Referrers.getAIAssistants', $by_day ) );
+		} catch ( Exception $e ) {
+			// The message can be translated, but it always names the method that is missing.
+			if ( strpos( $e->getMessage(), 'getAIAssistants' ) === false ) { throw $e; }
+			$has_report = false;
+			$by_day += array( 'filter_column' => 'label', 'filter_pattern' => $pattern );
+			$reports = array( $this->make_request( 'Referrers.getWebsites', $by_day ), $this->make_request( 'Referrers.getCampaigns', $by_day ) );
+		}
+
+		$days = array();
+		foreach ( $reports as $report ) {
+			foreach ( (array) $report as $date => $rows ) {
+				foreach ( (array) $rows as $row ) {
+					$days[] = array( 'date' => $date, 'source' => $this->row_source( $row ), 'visits' => (int) ( $row['nb_visits'] ?? 0 ) );
+				}
+			}
+		}
+
+		$pages = array();
+		if ( $has_report && $days ) {
+			$rows = $this->make_request( 'Referrers.getAIAssistants', array( 'period' => 'range', 'date' => $start_date . ',' . $end_date, 'expanded' => 1, 'filter_limit' => 100 ) );
+			foreach ( (array) $rows as $row ) {
+				foreach ( (array) ( $row['subtable'] ?? array() ) as $page ) {
+					// "example.com/a-page/", without the protocol. Matomo 5.5 gives the address of the chatbot instead.
+					$url = wp_parse_url( '//' . preg_replace( '#^https?://#', '', (string) ( $page['label'] ?? '' ) ) );
+					$host = $url['host'] ?? '';
+					if ( strpos( $host, '.' ) === false || Meow_MWSEO_Modules_Chatbots::name_of( $host ) ) { continue; }
+					$pages[] = array( 'host' => $host, 'path' => $url['path'] ?? '/', 'source' => $this->row_source( $row ), 'visits' => (int) ( $page['nb_visits'] ?? 0 ) );
+				}
+			}
+		}
+		return array( 'days' => $days, 'pages' => $pages );
+	}
+
+	/**
 	 * One flat page-URL report. Flat mode returns every page as its own row instead of the
 	 * folder tree Matomo uses by default. $args: limit, columns, paths.
 	 */
@@ -553,6 +599,11 @@ class Meow_MWSEO_Modules_MatomoAnalytics
 			if ( $host ) { return $host; }
 		}
 		return '*';
+	}
+
+	// The domain of a chatbot when Matomo gives it, or its name.
+	private function row_source( $row ) {
+		return ( $row['url'] ?? '' ) ?: ( $row['label'] ?? '' );
 	}
 
 	private function normalize_path( $path ) {

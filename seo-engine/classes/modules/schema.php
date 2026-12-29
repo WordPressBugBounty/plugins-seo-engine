@@ -335,7 +335,7 @@ class Meow_MWSEO_Modules_Schema
 	private function organization_node()
 	{
 		$name = trim( (string) $this->core->get_option( 'schema_org_name', '' ) );
-		$name = $name !== '' ? $name : wp_strip_all_tags( get_bloginfo( 'name' ) );
+		$name = $name !== '' ? $name : $this->core->to_plain_text( get_bloginfo( 'name' ) );
 		$node = array(
 			'@type' => 'Organization',
 			'@id' => $this->id( 'organization' ),
@@ -518,7 +518,7 @@ class Meow_MWSEO_Modules_Schema
 			'@type' => 'WebSite',
 			'@id' => $this->id( 'website' ),
 			'url' => $this->core->get_site_home(),
-			'name' => wp_strip_all_tags( get_bloginfo( 'name' ) ),
+			'name' => $this->core->to_plain_text( get_bloginfo( 'name' ) ),
 			'publisher' => array( '@id' => $this->id( 'organization' ) ),
 			'potentialAction' => array(
 				'@type' => 'SearchAction',
@@ -530,7 +530,7 @@ class Meow_MWSEO_Modules_Schema
 			),
 			'inLanguage' => get_bloginfo( 'language' ),
 		);
-		$description = wp_strip_all_tags( get_bloginfo( 'description' ) );
+		$description = $this->core->to_plain_text( get_bloginfo( 'description' ) );
 		if ( $description !== '' ) {
 			$node['description'] = $description;
 		}
@@ -548,7 +548,8 @@ class Meow_MWSEO_Modules_Schema
 			'@id' => $page_id . '#article',
 			'isPartOf' => array( '@id' => $page_id ),
 			'mainEntityOfPage' => array( '@id' => $page_id ),
-			'headline' => wp_strip_all_tags( get_the_title( $post ) ),
+			// Titles and names come ready for HTML ("l&#8217;envers", "Tom &amp; Jerry"): JSON wants the letters.
+			'headline' => $this->core->to_plain_text( get_the_title( $post ) ),
 			'datePublished' => get_post_time( 'c', true, $post ),
 			'dateModified' => get_post_modified_time( 'c', true, $post ),
 			'publisher' => array( '@id' => $this->id( 'organization' ) ),
@@ -558,7 +559,7 @@ class Meow_MWSEO_Modules_Schema
 		if ( $excerpt !== '' ) {
 			$node['description'] = $excerpt;
 		}
-		$author = get_the_author_meta( 'display_name', $post->post_author );
+		$author = $this->core->to_plain_text( get_the_author_meta( 'display_name', $post->post_author ) );
 		if ( !empty( $author ) ) {
 			$node['author'] = array(
 				'@type' => 'Person',
@@ -581,7 +582,7 @@ class Meow_MWSEO_Modules_Schema
 			'@type' => 'Product',
 			'@id' => $page_id . '#product',
 			'mainEntityOfPage' => array( '@id' => $page_id ),
-			'name' => wp_strip_all_tags( $product->get_name() ),
+			'name' => $this->core->to_plain_text( $product->get_name() ),
 			'url' => get_permalink( $post ),
 		);
 		$description = $this->core->build_excerpt( $post );
@@ -605,7 +606,7 @@ class Meow_MWSEO_Modules_Schema
 		}
 		$brands = taxonomy_exists( 'product_brand' ) ? get_the_terms( $post->ID, 'product_brand' ) : null;
 		if ( !empty( $brands ) && !is_wp_error( $brands ) ) {
-			$node['brand'] = array( '@type' => 'Brand', 'name' => $brands[0]->name );
+			$node['brand'] = array( '@type' => 'Brand', 'name' => $this->core->to_plain_text( $brands[0]->name ) );
 		}
 
 		$variants = $product->is_type( 'variable' ) ? $this->product_variants( $product, $page_id ) : array();
@@ -620,7 +621,10 @@ class Meow_MWSEO_Modules_Schema
 			$node['hasVariant'] = $variants['hasVariant'];
 		}
 		else {
-			$node['offers'] = $this->product_offer( $product, get_permalink( $post ) );
+			$offer = $this->product_offer( $product, get_permalink( $post ) );
+			if ( $offer ) {
+				$node['offers'] = $offer;
+			}
 		}
 		if ( $product->is_purchasable() && $product->is_in_stock() ) {
 			$node['potentialAction'] = array( '@type' => 'BuyAction', 'target' => get_permalink( $post ) );
@@ -641,7 +645,12 @@ class Meow_MWSEO_Modules_Schema
 		if ( !empty( $reviews ) ) {
 			$node['review'] = $reviews;
 		}
-		return $this->filtered( 'mwseo_schema_product', $node, $post, $product );
+		$node = $this->filtered( 'mwseo_schema_product', $node, $post, $product );
+		// Google reports an error on a Product without any of these ("Price on demand", and no review yet): better none.
+		if ( ( $node['@type'] ?? '' ) === 'Product' && empty( $node['offers'] ) && empty( $node['review'] ) && empty( $node['aggregateRating'] ) ) {
+			return null;
+		}
+		return $node;
 	}
 
 	// WooCommerce 9.2+ has a GTIN, UPC, EAN or ISBN field on each product and variation.
@@ -666,13 +675,13 @@ class Meow_MWSEO_Modules_Schema
 		$varies_by = array();
 		foreach ( $ids as $id ) {
 			$variation = wc_get_product( $id );
-			if ( !$variation || $variation->get_price() === '' ) {
+			if ( !$variation || (string) $variation->get_price() === '' ) {
 				continue;
 			}
 			$variant = array(
 				'@type' => 'Product',
 				'@id' => $page_id . '#variation-' . $id,
-				'name' => wp_strip_all_tags( $variation->get_name() ),
+				'name' => $this->core->to_plain_text( $variation->get_name() ),
 				// A variation without its own SKU reads its parent's: every variant needs a unique one.
 				'sku' => $variation->get_sku( 'edit' ) ?: (string) $id,
 			);
@@ -686,10 +695,10 @@ class Meow_MWSEO_Modules_Schema
 			}
 			foreach ( $variation->get_attributes() as $attribute => $value ) {
 				// Empty: the variation is for "Any" value of this attribute.
-				if ( $value === '' || ( $text = wp_strip_all_tags( $variation->get_attribute( $attribute ) ) ) === '' ) {
+				if ( $value === '' || ( $text = $this->core->to_plain_text( $variation->get_attribute( $attribute ) ) ) === '' ) {
 					continue;
 				}
-				$label = wc_attribute_label( $attribute, $product );
+				$label = $this->core->to_plain_text( wc_attribute_label( $attribute, $product ) );
 				$property = $this->variant_property( $attribute, $label );
 				if ( $property ) {
 					$variant[$property] = $text;
@@ -728,6 +737,7 @@ class Meow_MWSEO_Modules_Schema
 		return apply_filters( 'mwseo_schema_variant_property', $found, $attribute, $label );
 	}
 
+	// Null without a price ("Price on demand"): Google asks for one in every offer. Free is a price.
 	private function product_offer( $product, $url )
 	{
 		$currency = get_woocommerce_currency();
@@ -756,28 +766,29 @@ class Meow_MWSEO_Modules_Schema
 			}
 		}
 		$price = $product->get_price();
-		if ( $price !== '' ) {
-			$price = wc_format_decimal( $price, $decimals );
-			$offer['price'] = $price;
-			$spec = array(
-				'@type' => 'UnitPriceSpecification',
-				'price' => $price,
-				'priceCurrency' => $currency,
-				'valueAddedTaxIncluded' => wc_prices_include_tax(),
-			);
-			$offer['priceSpecification'] = $spec;
-			if ( $product->is_on_sale() ) {
-				if ( $sale_end = $product->get_date_on_sale_to() ) {
-					$offer['priceValidUntil'] = $sale_end->date( 'Y-m-d' );
-				}
-				// The regular price next to the sale price, as WooCommerce's own markup has it.
-				$regular = $product->is_type( 'variable' ) ? $product->get_variation_regular_price( 'min' ) : $product->get_regular_price();
-				if ( (float) $regular > (float) $price ) {
-					$offer['priceSpecification'] = array( $spec, array_merge( $spec, array(
-						'price' => wc_format_decimal( $regular, $decimals ),
-						'priceType' => 'https://schema.org/ListPrice',
-					) ) );
-				}
+		if ( (string) $price === '' ) {
+			return null;
+		}
+		$price = wc_format_decimal( $price, $decimals );
+		$offer['price'] = $price;
+		$spec = array(
+			'@type' => 'UnitPriceSpecification',
+			'price' => $price,
+			'priceCurrency' => $currency,
+			'valueAddedTaxIncluded' => wc_prices_include_tax(),
+		);
+		$offer['priceSpecification'] = $spec;
+		if ( $product->is_on_sale() ) {
+			if ( $sale_end = $product->get_date_on_sale_to() ) {
+				$offer['priceValidUntil'] = $sale_end->date( 'Y-m-d' );
+			}
+			// The regular price next to the sale price, as WooCommerce's own markup has it.
+			$regular = $product->is_type( 'variable' ) ? $product->get_variation_regular_price( 'min' ) : $product->get_regular_price();
+			if ( (float) $regular > (float) $price ) {
+				$offer['priceSpecification'] = array( $spec, array_merge( $spec, array(
+					'price' => wc_format_decimal( $regular, $decimals ),
+					'priceType' => 'https://schema.org/ListPrice',
+				) ) );
 			}
 		}
 		return $offer;
@@ -971,13 +982,13 @@ class Meow_MWSEO_Modules_Schema
 				),
 				'author' => array(
 					'@type' => 'Person',
-					'name' => $comment->comment_author,
+					'name' => $this->core->to_plain_text( $comment->comment_author ),
 				),
 				'datePublished' => get_comment_date( 'c', $comment ),
 			);
 
 			// Add review body if available
-			$review_body = wp_strip_all_tags( $comment->comment_content );
+			$review_body = $this->core->to_plain_text( $comment->comment_content );
 			if ( !empty( $review_body ) ) {
 				$review['reviewBody'] = $review_body;
 			}

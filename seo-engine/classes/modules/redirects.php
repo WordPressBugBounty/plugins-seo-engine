@@ -2,6 +2,9 @@
 
 class Meow_MWSEO_Modules_Redirects
 {
+	// Written on the redirects that follow a change of slug.
+	const AUTO_NOTE = 'auto: slug change';
+
 	private $core = null;
 	private $redirects_table = null;
 	private $log_404_table = null;
@@ -136,7 +139,9 @@ class Meow_MWSEO_Modules_Redirects
 
 		$normalized = $this->normalize_path( $path );
 		$rule = $this->find_rule( $normalized );
-		if ( $rule ) {
+		// The ones we write when a slug changes are for an address left empty. A new page can live there since, or one of
+		// another language on its own domain: japonsecret.fr sent a French article to the English one (2026-12-28).
+		if ( $rule && ( ( $rule['notes'] ?? '' ) !== self::AUTO_NOTE || is_404() ) ) {
 			$this->execute_redirect( $rule, $normalized );
 		}
 	}
@@ -154,7 +159,7 @@ class Meow_MWSEO_Modules_Redirects
 		if ( $rule === false ) {
 			global $wpdb;
 			$rule = $wpdb->get_row( $wpdb->prepare(
-				"SELECT id, target_url, status_code FROM $this->redirects_table
+				"SELECT id, target_url, status_code, notes FROM $this->redirects_table
 				 WHERE source_hash = %s AND match_type = 'exact' AND enabled = 1
 				 LIMIT 1",
 				$hash
@@ -337,42 +342,65 @@ class Meow_MWSEO_Modules_Redirects
 		$referer = isset( $_SERVER['HTTP_REFERER'] ) ? mb_substr( $_SERVER['HTTP_REFERER'], 0, 500 ) : null;
 		$user_agent = isset( $_SERVER['HTTP_USER_AGENT'] ) ? mb_substr( $_SERVER['HTTP_USER_AGENT'], 0, 255 ) : null;
 
-		// A guess of a robot (see judge_404s) becomes a broken link the day a page leads to it.
-		$is_linked = $this->is_linked( $normalized, $referer ) ? 1 : 0;
+		$leads = $this->who_leads_to( $normalized, $referer, $this->get_request_host() );
+		$state = $leads === 'link' ? self::SHOWN : self::WAITING;
 
+		// What was a guess of a robot (see judge_404s) is a broken link the day a page leads to it.
 		global $wpdb;
 		$wpdb->query( $wpdb->prepare(
-			"INSERT INTO $this->log_404_table (url, url_hash, hits, first_hit, last_hit, last_referer, last_user_agent)
-			 VALUES (%s, %s, 1, NOW(), NOW(), %s, %s)
+			"INSERT INTO $this->log_404_table (url, url_hash, hits, first_hit, last_hit, last_referer, last_user_agent, ignored)
+			 VALUES (%s, %s, 1, NOW(), NOW(), %s, %s, %d)
 			 ON DUPLICATE KEY UPDATE
 			   hits = hits + 1,
 			   last_hit = NOW(),
 			   last_referer = VALUES(last_referer),
 			   last_user_agent = VALUES(last_user_agent),
-			   ignored = IF(ignored = %d AND %d = 1, 0, ignored)",
+			   ignored = IF(ignored IN (%d, %d) AND %d = 1, VALUES(ignored), ignored)",
 			mb_substr( $normalized, 0, 500 ),
 			$hash,
 			$referer,
 			$user_agent,
+			$state,
 			self::GUESS,
-			$is_linked
+			self::WAITING,
+			$leads === 'nothing' ? 0 : 1
 		) );
 	}
 
-	// In the "ignored" column: 0 is shown, 1 was ignored by somebody, 2 is a guess of a robot.
+	// In the "ignored" column. Waiting: nobody looked at it yet, it is shown until then.
+	const SHOWN = 0;
+	const IGNORED = 1;
 	const GUESS = 2;
+	const WAITING = 3;
+	// Up to 1.1.2 this kept the last id judged, now the version of the rules.
 	const JUDGED_OPTION = 'mwseo_404_judged';
+	const JUDGED_VERSION = 'v2';
 
-	// Whether a page leads to this address. Robots that try addresses send no page, the home page,
-	// or the address itself (also on another subdomain that redirects here).
-	private function is_linked( $url, $referer ) {
+	private function get_request_host() {
+		$host = isset( $_SERVER['HTTP_HOST'] ) ? wp_parse_url( 'http://' . $_SERVER['HTTP_HOST'], PHP_URL_HOST ) : '';
+		return $this->core->bare_host( $host );
+	}
+
+	/**
+	 * What the referer says about an address that does not exist:
+	 * - 'link': a page leads to it.
+	 * - 'page': a page of ours leads to it, if that page exists. Robots invent them (/login.html leads to /api/login).
+	 * - 'nothing': robots that try addresses send no page, the home page, or the address itself
+	 *   (also on another subdomain that redirects here).
+	 * Each language can have its own domain, and all of them are ours: a robot on the Japanese one of
+	 * offbeatjapan.com put its 140 guesses among the broken links (2026-12-25).
+	 */
+	private function who_leads_to( $url, $referer, $request_host = '' ) {
 		$from = $referer ? wp_parse_url( $referer ) : null;
-		if ( empty( $from['host'] ) ) { return false; }
+		if ( empty( $from['host'] ) ) { return 'nothing'; }
 		$path = $this->normalize_path( $from['path'] ?? '/' );
-		if ( strcasecmp( $path, $this->normalize_path( $url ) ) === 0 ) { return false; }
-		$own = preg_replace( '/^www\./i', '', (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
-		$is_own = strcasecmp( preg_replace( '/^www\./i', '', $from['host'] ), $own ) === 0;
-		return !$is_own || $path !== $this->normalize_path( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ) );
+		if ( strcasecmp( $path, $this->normalize_path( $url ) ) === 0 ) { return 'nothing'; }
+		$host = $this->core->bare_host( $from['host'] );
+		$homes = $this->core->get_site_homes();
+		if ( !isset( $homes[ $host ] ) && $host !== $request_host ) { return 'link'; }
+		if ( $path !== '/' && $path !== $this->normalize_path( (string) wp_parse_url( $homes[ $host ] ?? home_url( '/' ), PHP_URL_PATH ) ) ) { return 'page'; }
+		// From one domain to another, browsers only send the domain: any page of the French site can be behind it.
+		return $request_host !== '' && $host !== $request_host ? 'link' : 'nothing';
 	}
 
 	/**
@@ -383,39 +411,78 @@ class Meow_MWSEO_Modules_Redirects
 	 */
 	public function judge_404s() {
 		global $wpdb;
-		$home = null;
+		if ( get_option( self::JUDGED_OPTION ) !== self::JUDGED_VERSION ) {
+			$wpdb->query( "UPDATE $this->log_404_table SET ignored = " . self::WAITING . ' WHERE ignored = ' . self::SHOWN );
+			update_option( self::JUDGED_OPTION, self::JUDGED_VERSION, false );
+		}
+		$last = 0;
+		$this->look_until = microtime( true ) + 5;
 		for ( $n = 0; $n < 20; $n++ ) {
 			$rows = $wpdb->get_results( $wpdb->prepare(
-				"SELECT id, url, last_referer, ignored FROM $this->log_404_table WHERE id > %d ORDER BY id LIMIT 500",
-				(int) get_option( self::JUDGED_OPTION, 0 )
+				"SELECT id, url, last_referer FROM $this->log_404_table WHERE ignored = %d AND id > %d ORDER BY id LIMIT 500",
+				self::WAITING, $last
 			) );
 			if ( empty( $rows ) ) { return; }
+			$last = (int) end( $rows )->id;
 
-			$candidates = array();
+			$leads = $slugs = array();
 			foreach ( $rows as $row ) {
-				if ( (int) $row->ignored === 0 && !$this->is_linked( $row->url, $row->last_referer ) ) {
-					$candidates[ $row->id ] = $this->slugs_like( $row->url );
+				$leads[ $row->id ] = $this->who_leads_to( $row->url, $row->last_referer );
+				$slugs[ $row->id ] = $leads[ $row->id ] === 'link' ? array() : $this->slugs_like( $row->url );
+			}
+			$pages = $this->find_pages( array_merge( array(), ...array_values( $slugs ) ) );
+			$found = array( self::SHOWN => array(), self::GUESS => array() );
+			foreach ( $rows as $row ) {
+				$is_real = $leads[ $row->id ] === 'link' || array_intersect( $slugs[ $row->id ], array_keys( $pages ) );
+				if ( !$is_real ) {
+					$is_real = $leads[ $row->id ] === 'page' ? $this->page_exists( $row->last_referer ) : $this->is_on_home( $row->url, $row->last_referer );
+				}
+				// Not known yet: it stays in the list, and we look again next time.
+				if ( $is_real === null ) { continue; }
+				$found[ $is_real ? self::SHOWN : self::GUESS ][] = (int) $row->id;
+			}
+			foreach ( $found as $state => $ids ) {
+				if ( !empty( $ids ) ) {
+					$wpdb->query( "UPDATE $this->log_404_table SET ignored = $state WHERE ignored = " . self::WAITING . ' AND id IN (' . implode( ',', $ids ) . ')' );
 				}
 			}
-			$pages = $this->find_pages( array_merge( array(), ...array_values( $candidates ) ) );
-			$guesses = array();
-			foreach ( $rows as $row ) {
-				if ( !isset( $candidates[ $row->id ] ) || array_intersect( $candidates[ $row->id ], array_keys( $pages ) ) ) { continue; }
-				// Robots say they come from the home page, but it can also have a broken link: look at it, once.
-				if ( $row->last_referer && trim( (string) wp_parse_url( $row->last_referer, PHP_URL_PATH ), '/' ) === trim( (string) wp_parse_url( home_url(), PHP_URL_PATH ), '/' ) ) {
-					if ( $home === null ) {
-						$response = wp_remote_get( home_url( '/' ), array( 'timeout' => 5, 'sslverify' => false ) );
-						$home = is_wp_error( $response ) ? '' : (string) wp_remote_retrieve_body( $response );
-					}
-					if ( preg_match( '#href=["\'][^"\']*' . preg_quote( $row->url, '#' ) . '/?["\'?\#]#i', $home ) ) { continue; }
-				}
-				$guesses[] = (int) $row->id;
-			}
-			if ( !empty( $guesses ) ) {
-				$wpdb->query( "UPDATE $this->log_404_table SET ignored = " . self::GUESS . ' WHERE ignored = 0 AND id IN (' . implode( ',', $guesses ) . ')' );
-			}
-			update_option( self::JUDGED_OPTION, (int) end( $rows )->id, false );
 		}
+	}
+
+	private $look_until = 0;
+	private $home_bodies = array();
+	private $known_pages = array();
+
+	// Robots say they come from the home page, but it can also have a broken link: look at it, once.
+	private function is_on_home( $url, $referer ) {
+		if ( !$referer ) { return false; }
+		$host = $this->core->bare_host( wp_parse_url( $referer, PHP_URL_HOST ) );
+		$home = $this->core->get_site_homes()[ $host ] ?? home_url( '/' );
+		if ( !isset( $this->home_bodies[ $home ] ) ) {
+			$response = wp_remote_get( $home, array( 'timeout' => 5, 'sslverify' => false ) );
+			$this->home_bodies[ $home ] = is_wp_error( $response ) ? '' : (string) wp_remote_retrieve_body( $response );
+		}
+		return (bool) preg_match( '#href=["\'][^"\']*' . preg_quote( $url, '#' ) . '/?["\'?\#]#i', $this->home_bodies[ $home ] );
+	}
+
+	// Whether this page of ours is there. Null when we cannot look now: no time left, or the site cannot reach itself.
+	private function page_exists( $page ) {
+		$path = $this->normalize_path( (string) wp_parse_url( $page, PHP_URL_PATH ) );
+		$host = $this->core->bare_host( wp_parse_url( $page, PHP_URL_HOST ) );
+		$key = $host . $path;
+		if ( !array_key_exists( $key, $this->known_pages ) ) {
+			$home = wp_parse_url( $this->core->get_site_homes()[ $host ] ?? home_url( '/' ) );
+			if ( microtime( true ) > $this->look_until || get_transient( 'mwseo_404_unreachable' ) ) { return null; }
+			// The address is built from our own, never from what the visitor sent. "bot" keeps this visit out of the list.
+			$origin = $home['scheme'] . '://' . $home['host'] . ( isset( $home['port'] ) ? ':' . $home['port'] : '' );
+			$response = wp_remote_head( $origin . $path, array( 'timeout' => 3, 'redirection' => 3, 'sslverify' => false, 'user-agent' => 'SEO Engine bot' ) );
+			if ( is_wp_error( $response ) ) {
+				// The others wait, and this one stays in the list: it must not come first again each time.
+				set_transient( 'mwseo_404_unreachable', 1, HOUR_IN_SECONDS );
+			}
+			$this->known_pages[ $key ] = !in_array( (int) wp_remote_retrieve_response_code( $response ), array( 404, 410 ), true );
+		}
+		return $this->known_pages[ $key ];
 	}
 
 	private function get_404_exclude_patterns() {
@@ -496,17 +563,18 @@ class Meow_MWSEO_Modules_Redirects
 		// the one below. Redirects added by hand are never touched.
 		global $wpdb;
 		$this->delete_redirects( $wpdb->get_col( $wpdb->prepare(
-			"SELECT id FROM $this->redirects_table WHERE source_hash = %s AND match_type = 'exact' AND notes = 'auto: slug change'",
-			md5( $new_path )
+			"SELECT id FROM $this->redirects_table WHERE source_hash = %s AND match_type = 'exact' AND notes = %s",
+			md5( $new_path ), self::AUTO_NOTE
 		) ) );
 
 		$this->save_redirect( array(
 			'source_url' => $old_path,
-			'target_url' => $new_path,
+			// A path is on the main domain: with one for each language, the target needs its own.
+			'target_url' => count( $this->core->get_site_homes() ) > 1 ? $new_url : $new_path,
 			'match_type' => 'exact',
 			'status_code' => 301,
 			'enabled' => 1,
-			'notes' => 'auto: slug change',
+			'notes' => self::AUTO_NOTE,
 		), true );
 	}
 
@@ -614,7 +682,7 @@ class Meow_MWSEO_Modules_Redirects
 
 		$this->judge_404s();
 		if ( !$args['include_ignored'] ) {
-			$where[] = $args['include_probes'] ? 'ignored IN (0, ' . self::GUESS . ')' : 'ignored = 0';
+			$where[] = 'ignored IN (' . implode( ',', $args['include_probes'] ? array( self::SHOWN, self::WAITING, self::GUESS ) : array( self::SHOWN, self::WAITING ) ) . ')';
 		}
 		// Probes are hidden, not deleted: a site migrated from a .php site may want
 		// to redirect its old URLs, and "Show probes" brings them back.
@@ -622,7 +690,7 @@ class Meow_MWSEO_Modules_Redirects
 		$probes = 0;
 		if ( !$args['include_probes'] ) {
 			$probes = (int) $wpdb->get_var( $wpdb->prepare(
-				"SELECT COUNT(*) FROM $this->log_404_table WHERE ignored = " . self::GUESS . " OR ( ignored = 0 AND $probe_sql )",
+				"SELECT COUNT(*) FROM $this->log_404_table WHERE ignored = " . self::GUESS . " OR ( ignored IN (" . self::SHOWN . ',' . self::WAITING . ") AND $probe_sql )",
 				self::PROBE_REGEX
 			) );
 			$where[] = "NOT $probe_sql";
@@ -674,6 +742,8 @@ class Meow_MWSEO_Modules_Redirects
 	// The slugs a page meant by this address could have: its last part, then with its last words
 	// dropped (/meow-lightbox-tutorial → meow-lightbox).
 	private function slugs_like( $url ) {
+		// Links copied from Google keep its own words after the address: /gunkanjima/&sa=U&ved=...
+		$url = preg_replace( '#/?&.*$#', '', $url );
 		$segment = basename( untrailingslashit( (string) wp_parse_url( $url, PHP_URL_PATH ) ) );
 		$words = array_values( array_filter( explode( '-', sanitize_title( $segment ) ) ) );
 		$slugs = array();
@@ -1021,7 +1091,7 @@ class Meow_MWSEO_Modules_Redirects
 		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
 		return (int) $wpdb->query( $wpdb->prepare(
 			"UPDATE $this->log_404_table SET ignored = %d WHERE id IN ($placeholders)",
-			$ignored ? 1 : 0,
+			$ignored ? self::IGNORED : self::SHOWN,
 			...$ids
 		) );
 	}
@@ -1047,8 +1117,6 @@ class Meow_MWSEO_Modules_Redirects
 				$days
 			) );
 		}
-		// The ids start again from 1.
-		delete_option( self::JUDGED_OPTION );
 		return (int) $wpdb->query( "TRUNCATE TABLE $this->log_404_table" );
 	}
 

@@ -34,7 +34,7 @@ class Meow_MWSEO_Score {
 			'title_unique_sitewide' => 20, // Duplicate titles are terrible
 			'schema_integrity' => 18,     // Schema present + required fields complete
 			'internal_links' => 20,       // Essential for site structure
-			'not_orphaned' => 15,         // Must be linked from other pages
+			'not_orphaned' => 15,         // Must be linked from other texts or a menu (a third for posts, which are in lists)
 			'structure_quality' => 15,    // Heading hierarchy, paragraph length, scannability
 			'topic_completeness' => 15,   // AI analyzes if key subtopics are covered
 
@@ -1299,9 +1299,9 @@ class Meow_MWSEO_Score {
 			return $width <= 30 ? 100 : 60;
 		}
 
-		// Standard English path: 2–6 hyphenated words
-		// Full penalty: length > 50 OR words < 2 OR words > 6
-		if ( $len > 50 || $word_count < 2 || $word_count > 6 ) {
+		// Standard English path: 1 to 6 hyphenated words. One is perfect for /contact/ or /copyright/.
+		// Full penalty: length > 50 OR words > 6
+		if ( $len > 50 || $word_count > 6 ) {
 			// Partial penalty: length 41-50 OR words = 7
 			if ( ($len >= 41 && $len <= 50) || $word_count === 7 ) {
 				return 60; // Partial -2 pts penalty (40% of max)
@@ -1309,7 +1309,7 @@ class Meow_MWSEO_Score {
 			return 0; // Full -5 pts penalty
 		}
 
-		// Perfect: length ≤ 40 AND words 2-6
+		// Perfect: length ≤ 50 AND words 1-6
 		return 100; // No penalty
 	}
 
@@ -1347,9 +1347,13 @@ class Meow_MWSEO_Score {
 			return 'NA';
 		}
 
-		// Check if post has incoming internal links from other pages
-		$is_orphaned = $this->is_orphaned( $post );
-		return $is_orphaned ? 0 : 100; // 0 if orphaned (full -15 pts penalty), 100 if linked
+		if ( !$this->is_orphaned( $post ) ) return 100;
+
+		// Only texts and menus are read. A blog page, a Query Loop or the module of a page builder makes its links
+		// when it is shown, and nothing says so in the texts: a post may well be in a list (Divi 5, HelpScout 12-2026).
+		// So the types WordPress lists by itself lose a third of the points (5 of 15), and the others, like pages, all.
+		// Under 70, as it is still a problem to show (see failing_tests).
+		return get_post_type_archive_link( $post->post_type ) ? 67 : 0;
 	}
 
 	private function test_featured_image( $post ) {
@@ -1698,7 +1702,7 @@ class Meow_MWSEO_Score {
 	 * both stay in sync. Reuses the applied penalties already stored per post
 	 * (_mwseo_analysis['penalties']) so projected score lift needs no recompute.
 	 *
-	 * @param array $args { post_type[], status, language, sample_size }
+	 * @param array $args { post_type[], status, language (all by default), sample_size }
 	 * @return array { posts_scanned, posts_with_issues (one problem or more), posts_to_improve (under GOOD_SCORE), average_score, sample_size, oldest_analyzed,
 	 *                 posts_changed_since_scan, top_failing_tests[] }
 	 */
@@ -1708,7 +1712,8 @@ class Meow_MWSEO_Score {
 		$post_types  = !empty( $args['post_type'] ) ? (array) $args['post_type']
 			: (array) $this->get_option( 'select_post_types', ['post', 'page'] );
 		$status      = !empty( $args['status'] ) ? $args['status'] : 'any';
-		$lang        = isset( $args['language'] ) ? (string) $args['language'] : '';
+		// Without a language, every one: with a domain for each language, Polylang only counted one of them.
+		$lang        = !empty( $args['language'] ) ? (string) $args['language'] : 'all';
 		$sample_size = isset( $args['sample_size'] ) ? max( 100, min( 50000, (int) $args['sample_size'] ) ) : 5000;
 
 		$query_args = [
@@ -1751,10 +1756,21 @@ class Meow_MWSEO_Score {
 				 WHERE pm.meta_key = '_mwseo_analysis' AND pm.post_id IN ($placeholders)",
 				$chunk
 			) );
+			$copies = $wpdb->get_results( $wpdb->prepare(
+				"SELECT post_id, meta_value FROM {$wpdb->postmeta} WHERE meta_key = '_mwseo_score' AND post_id IN ($placeholders)",
+				$chunk
+			), OBJECT_K );
 
 			foreach ( $rows as $row ) {
 				$analysis = maybe_unserialize( $row->meta_value );
 				if ( !is_array( $analysis ) || !isset( $analysis['tests'] ) ) continue;
+
+				// The Meow Apps dashboard reads this copy of the score. Versions of 2025 could leave an old one:
+				// 77 here and 67 there, for the same pages of haikyo.org (12-2026).
+				if ( isset( $analysis['overall'], $copies[ $row->post_id ] ) && (float) $copies[ $row->post_id ]->meta_value !== (float) $analysis['overall'] ) {
+					update_post_meta( $row->post_id, '_mwseo_score', $analysis['overall'] );
+					update_post_meta( $row->post_id, '_mwseo_overall', $analysis['overall'] );
+				}
 
 				$posts_scanned++;
 				$scanned_at = isset( $analysis['timestamp'] ) ? (int) $analysis['timestamp'] : 0;
@@ -1853,14 +1869,14 @@ class Meow_MWSEO_Score {
 	 * "fix this issue everywhere" flow to build its work-list and review deltas.
 	 *
 	 * @param string $test The test/issue key (e.g. excerpt_length)
-	 * @param array  $args { post_type[], status, language, limit }
+	 * @param array  $args { post_type[], status, language (all by default), limit }
 	 * @return array { test, total, posts[] }
 	 */
 	public function get_posts_failing_test( $test, $args = [] ) {
 		$post_types = !empty( $args['post_type'] ) ? (array) $args['post_type']
 			: (array) $this->get_option( 'select_post_types', ['post', 'page'] );
 		$status = !empty( $args['status'] ) ? $args['status'] : 'any';
-		$lang   = isset( $args['language'] ) ? (string) $args['language'] : '';
+		$lang   = !empty( $args['language'] ) ? (string) $args['language'] : 'all';
 		$limit  = isset( $args['limit'] ) ? max( 1, min( 2000, (int) $args['limit'] ) ) : 1000;
 
 		$query_args = [
@@ -1999,6 +2015,43 @@ class Meow_MWSEO_Score {
 		return $this->core->is_post_noindexed( $post->ID );
 	}
 
+	// Whether the text of another page has a link to this one.
+	private function is_linked_in_content( $post ) {
+		global $wpdb;
+		$permalink = wp_parse_url( get_permalink( $post->ID ) );
+		$path = rtrim( $permalink['path'] ?? '', '/' );
+		$is_root = $path === rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+		// The home page, or the one of a language with its own domain: every page leads there.
+		if ( $is_root && empty( $permalink['query'] ) ) return true;
+		$likes = [ '%p=' . $post->ID . '%', '%page\\_id=' . $post->ID . '%' ];
+		$links = [ '[?&;](?:p|page_id)=' . $post->ID . '(?!\d)' ];
+		// With plain permalinks, the path is the one of the home page: it says nothing.
+		if ( !$is_root ) {
+			$hosts = implode( '|', array_map( function( $host ) { return preg_quote( $host, '~' ); }, array_keys( $this->core->get_site_homes() ) ) );
+			$paths = array_unique( [ $path, rawurldecode( $path ) ] );
+			foreach ( $paths as $one ) { $likes[] = '%' . $wpdb->esc_like( $one ) . '%'; }
+			// The whole address: a link to /contact-form/ is not a link to /contact/, nor is /old/contact/.
+			$links[] = '(?:["\'=(]|//(?:www\.)?(?:' . $hosts . ')(?::\d+)?)(?:' . implode( '|', array_map( function( $one ) { return preg_quote( $one, '~' ); }, $paths ) ) . ')/?(?=["\'?#&<>\s)\\\\]|$)';
+		}
+		$pattern = '~' . implode( '|', $links ) . '~i';
+
+		// In small batches: a short address can be in thousands of texts without being a link.
+		$where = implode( ' OR ', array_fill( 0, count( $likes ), 'post_content LIKE %s' ) );
+		$last_id = 0;
+		do {
+			$rows = $wpdb->get_results( $wpdb->prepare(
+				"SELECT ID, post_content FROM $wpdb->posts WHERE ID > %d AND ID != %d AND post_status = 'publish' AND ($where) ORDER BY ID LIMIT 20",
+				$last_id, $post->ID, ...$likes
+			) );
+			foreach ( $rows as $row ) {
+				// Some blocks keep their links as https:\/\/...
+				if ( preg_match( $pattern, str_replace( '\\/', '/', $row->post_content ) ) ) return true;
+				$last_id = (int) $row->ID;
+			}
+		} while ( count( $rows ) === 20 );
+		return false;
+	}
+
 	private function is_orphaned( $post ) {
 		// Check if post has any incoming internal links
 		// Simplified: check if post appears in any other post's content
@@ -2009,40 +2062,11 @@ class Meow_MWSEO_Score {
 			return $cache[$post->ID];
 		}
 
-		if ( in_array( (int) $post->ID, $this->core->get_page_list_linked_ids(), true ) ) {
+		if ( in_array( (int) $post->ID, $this->core->get_navigation_linked_ids(), true ) ) {
 			return $cache[$post->ID] = false;
 		}
 
-		$permalink = get_permalink( $post->ID );
-		$patterns = [ $permalink ];
-
-		// Also check common relative URL forms: root-relative paths and query strings.
-		$parsed = parse_url( $permalink );
-		if ( !empty( $parsed['path'] ) && $parsed['path'] !== '/' ) {
-			$patterns[] = $parsed['path'];
-			$path_without_trailing_slash = rtrim( $parsed['path'], '/' );
-			if ( $path_without_trailing_slash !== $parsed['path'] ) {
-				$patterns[] = $path_without_trailing_slash;
-			}
-		}
-		
-		$patterns[] = '?p=' . $post->ID;
-		
-		$patterns = array_unique( array_filter( $patterns ) );
-
-		$likes = [];
-		$args = [ $post->ID ];
-		foreach ( $patterns as $pattern ) {
-			$likes[] = 'post_content LIKE %s';
-			$args[] = '%' . $wpdb->esc_like( $pattern ) . '%';
-		}
-
-		$count = $wpdb->get_var( $wpdb->prepare(
-			"SELECT COUNT(*) FROM $wpdb->posts WHERE ID != %d AND post_status = 'publish' AND (" . implode( ' OR ', $likes ) . ")",
-			...$args
-		) );
-
-		$is_orphaned = ( $count == 0 );
+		$is_orphaned = !$this->is_linked_in_content( $post );
 		$cache[$post->ID] = $is_orphaned;
 
 		return $is_orphaned;

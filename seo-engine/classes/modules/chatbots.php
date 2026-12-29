@@ -60,7 +60,7 @@ class Meow_MWSEO_Modules_Chatbots
 	public function get_report( $start_date, $end_date ) {
 		$method = $this->core->get_option( 'analytics_method', 'private' );
 		$key = 'mwseo_chatbots_' . md5( implode( '|', array( MWSEO_VERSION, $method, $this->core->get_option( 'google_analytics_property_id', '' ),
-			$this->core->get_option( 'plausible_site_id', '' ), $start_date, $end_date ) ) );
+			$this->core->get_option( 'plausible_site_id', '' ), $this->core->get_option( 'matomo_server_url', '' ), $this->core->get_option( 'matomo_site_id', '' ), $start_date, $end_date ) ) );
 		$report = get_transient( $key );
 		if ( is_array( $report ) ) { return $report; }
 
@@ -72,6 +72,9 @@ class Meow_MWSEO_Modules_Chatbots
 				break;
 			case 'plausible':
 				$found = $this->core->get_plausible_analytics_sources( $before, $start_date, $end_date, array( self::class, 'name_of' ) );
+				break;
+			case 'matomo':
+				$found = $this->core->get_matomo_analytics_sources( $before, $start_date, $end_date, $this->pattern() );
 				break;
 			case 'private':
 				$found = $this->get_private_sources( $before, $start_date, $end_date );

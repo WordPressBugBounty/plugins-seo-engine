@@ -4,7 +4,7 @@ Tags: seo, ai-seo, schema, sitemap, mcp
 Donate link: https://www.patreon.com/meowapps
 Requires at least: 6.0
 Tested up to: 7.2
-Stable tag: 1.1.2
+Stable tag: 1.1.3
 Requires PHP: 8.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -300,6 +300,21 @@ No. The Redirections & 404 module handles URL redirects (301, 302, 307, 308, 410
 Yes, and it is fully automatic. When you publish or update a post, SEO Engine instantly notifies Bing, Yandex, Naver and every IndexNow-compatible engine, so your content gets crawled right away instead of waiting. The verification key is generated and served for you; there is nothing to configure. Note that Google does not use IndexNow and keeps reading your sitemap instead.
 
 == Changelog ==
+
+= 1.1.3 (2026/12/29) =
+* Add: Analytics: visits from AI chatbots are now tracked with Matomo.
+* Add: Pages: tag on pages with their own title or description, and the excerpt is easier to find.
+* Update: AI writing: the "How should it write?" instructions now win over the built-in rules, and descriptions follow the lengths set in the settings (thanks Patrick).
+* Update: AI writing: references and the signature at the end of long articles are skipped, and more reference headings are recognized.
+* Update: Write with AI follows "How should it write?" and the length settings, and shows a clear message when the AI cannot answer.
+* Fix: Sitemap: removed an address that doesn't exist from WordPress's sitemap (thanks Tim).
+* Fix: Redirects: a changed address no longer hides a page living there, also in another language, or leads to the wrong domain.
+* Fix: Links: robots guesses are no longer listed as broken links when each language has its own domain.
+* Fix: Schema: HTML codes in titles and names, and empty offer on products without a price.
+* Fix: Checks: one-word addresses said to be too long, menu and blog pages said to have no links (now worded as no other text links to them, costing fewer points), and the checks list still asking for two words in an address.
+* Fix: Score: the score now matches the one on the Meow Apps dashboard.
+* Fix: Titles: a category title could be given to other categories, and the empty warning when several are chosen.
+* Fix: The How? button asked for an OpenAI model on sites using only Gemini or another provider.
 
 = 1.1.2 (2026/12/25) =
 * Add: AI Visibility: warning when AI gives a wrong site address for a brand, brands named in answers about other brands, and the cost of a scan.

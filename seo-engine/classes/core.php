@@ -82,14 +82,10 @@ class Meow_MWSEO_Core
 		// Dashboard
 		$use_mwseo_sitemap = $this->get_option( 'sitemap', false );
 		if ( $use_mwseo_sitemap ) {
-			add_filter(
-				'init',
-				function() {
-					$this->sitemap_module = new Meow_MWSEO_Sitemap( $this );
-					wp_register_sitemap_provider( MWSEO_DOMAIN, $this->sitemap_module );
-				}
-			);
-
+			// Never registered as a sitemap provider: WordPress then lists a wp-sitemap-1.xml that doesn't exist.
+			add_action( 'init', function() {
+				$this->sitemap_module = new Meow_MWSEO_Sitemap( $this );
+			} );
 		}
 
 		// Website
@@ -861,6 +857,7 @@ class Meow_MWSEO_Core
 	/**
 	 * Average SEO score and what needs doing, for the Meow Apps dashboard. Reads the scores
 	 * stored at each analysis: the dashboard must open instantly, so never analyze from here.
+	 * Same pages as aggregate_issues(), so both dashboards show the same score.
 	 */
 	function get_meowapps_status() {
 		global $wpdb;
@@ -872,19 +869,20 @@ class Meow_MWSEO_Core
 			return null;
 		}
 		$in = implode( ',', array_fill( 0, count( $post_types ), '%s' ) );
+		$not_skipped = "NOT EXISTS ( SELECT 1 FROM {$wpdb->postmeta} s WHERE s.post_id = p.ID AND s.meta_key = '_mwseo_status' AND s.meta_value = 'skip' )";
 		$scores = $wpdb->get_row( $wpdb->prepare(
 			"SELECT COUNT(*) AS analyzed, AVG( CAST( pm.meta_value AS DECIMAL(5,2) ) ) AS average,
 				SUM( CAST( pm.meta_value AS DECIMAL(5,2) ) < 50 ) AS poor
 			FROM {$wpdb->posts} p
 			JOIN {$wpdb->postmeta} pm ON pm.post_id = p.ID AND pm.meta_key = '_mwseo_score'
-			WHERE p.post_status = 'publish' AND p.post_type IN ($in)",
+			WHERE p.post_status = 'publish' AND p.post_type IN ($in) AND $not_skipped",
 			$post_types
 		) );
 		$not_analyzed = (int) $wpdb->get_var( $wpdb->prepare(
 			"SELECT COUNT(*) FROM {$wpdb->posts} p
 			LEFT JOIN {$wpdb->postmeta} pm ON pm.post_id = p.ID AND pm.meta_key = '_mwseo_score'
 			LEFT JOIN {$wpdb->postmeta} skip ON skip.post_id = p.ID AND skip.meta_key = %s
-			WHERE p.post_status = 'publish' AND p.post_type IN ($in) AND pm.post_id IS NULL AND skip.post_id IS NULL",
+			WHERE p.post_status = 'publish' AND p.post_type IN ($in) AND pm.post_id IS NULL AND skip.post_id IS NULL AND $not_skipped",
 			array_merge( [ $this->meta_key_skip ], $post_types )
 		) );
 		$analyzed = $scores ? (int) $scores->analyzed : 0;
@@ -910,7 +908,7 @@ class Meow_MWSEO_Core
 			];
 		}
 		return [
-			'metric' => $analyzed ? [ 'value' => (string) round( (float) $scores->average ), 'label' => __( 'avg SEO score', 'seo-engine' ) ] : null,
+			'metric' => $analyzed ? [ 'value' => (string) round( round( (float) $scores->average, 1 ) ), 'label' => __( 'avg SEO score', 'seo-engine' ) ] : null,
 			'todos' => $todos,
 			'note' => sprintf( _n( '%s post analyzed', '%s posts analyzed', $analyzed, 'seo-engine' ), number_format_i18n( $analyzed ) ),
 		];
@@ -2021,6 +2019,46 @@ class Meow_MWSEO_Core
 		return $ids;
 	}
 
+	/**
+	 * The pages in the menus of the site, which nothing says in the text of the others: classic menus
+	 * (their links are in post meta), Navigation blocks and Page List blocks.
+	 */
+	function get_navigation_linked_ids() {
+		static $ids = null;
+		if ( $ids !== null ) return $ids;
+		global $wpdb;
+		$ids = $this->get_page_list_linked_ids();
+
+		// Only the items that are still in a menu.
+		$rows = $wpdb->get_results( "SELECT m.post_id, m.meta_key, m.meta_value FROM {$wpdb->postmeta} m
+			INNER JOIN {$wpdb->posts} p ON p.ID = m.post_id AND p.post_type = 'nav_menu_item' AND p.post_status = 'publish'
+			INNER JOIN {$wpdb->term_relationships} r ON r.object_id = p.ID
+			INNER JOIN {$wpdb->term_taxonomy} t ON t.term_taxonomy_id = r.term_taxonomy_id AND t.taxonomy = 'nav_menu'
+			WHERE m.meta_key IN ('_menu_item_type', '_menu_item_object_id', '_menu_item_url')" );
+		$items = [];
+		foreach ( (array) $rows as $row ) { $items[ $row->post_id ][ $row->meta_key ] = $row->meta_value; }
+		$homes = $this->get_site_homes();
+		foreach ( $items as $item ) {
+			$type = $item['_menu_item_type'] ?? '';
+			if ( $type === 'post_type' ) { $ids[] = (int) ( $item['_menu_item_object_id'] ?? 0 ); }
+			else if ( $type === 'custom' && !empty( $item['_menu_item_url'] ) && $item['_menu_item_url'][0] !== '#' ) {
+				$host = wp_parse_url( $item['_menu_item_url'], PHP_URL_HOST );
+				if ( !$host || isset( $homes[ $this->bare_host( $host ) ] ) ) { $ids[] = url_to_postid( $item['_menu_item_url'] ); }
+			}
+		}
+
+		$contents = $wpdb->get_col( "SELECT post_content FROM {$wpdb->posts}
+			WHERE post_status = 'publish' AND post_content LIKE '%<!-- wp:navigation-%'" );
+		foreach ( (array) $contents as $content ) {
+			if ( !preg_match_all( '/<!--\s+wp:navigation-(?:link|submenu)\s+(\{.*?\})\s+\/?-->/s', $content, $m ) ) continue;
+			foreach ( $m[1] as $json ) {
+				$attrs = json_decode( $json, true );
+				if ( !empty( $attrs['id'] ) && ( $attrs['kind'] ?? 'post-type' ) === 'post-type' ) { $ids[] = (int) $attrs['id']; }
+			}
+		}
+		return $ids = array_values( array_unique( array_filter( $ids ) ) );
+	}
+
 	function set_posts_noindex( $post_ids, $noindex ) {
 		$post_ids = array_map( 'intval', (array) $post_ids );
 		$excluded = array_map( 'intval', (array) $this->get_option( 'sitemap_excluded_post_ids', [] ) );
@@ -2924,6 +2962,34 @@ class Meow_MWSEO_Core
 		$translated = function_exists( 'pll_home_url' ) ? pll_home_url() : ( defined( 'ICL_SITEPRESS_VERSION' ) ? apply_filters( 'wpml_home_url', $home ) : '' );
 		$host = wp_parse_url( (string) $translated, PHP_URL_HOST );
 		return $host && $host !== wp_parse_url( $home, PHP_URL_HOST ) ? trailingslashit( $translated ) : $home;
+	}
+
+	/**
+	 * The home pages of the site: several when each language has its own domain.
+	 * @return array [ host without www => address of the home page ]
+	 */
+	function get_site_homes() {
+		$homes = array( home_url( '/' ) );
+		if ( function_exists( 'pll_languages_list' ) && function_exists( 'pll_home_url' ) ) {
+			foreach ( (array) pll_languages_list() as $slug ) { $homes[] = (string) pll_home_url( $slug ); }
+		}
+		else if ( defined( 'ICL_SITEPRESS_VERSION' ) && (int) apply_filters( 'wpml_setting', 0, 'language_negotiation_type' ) === 2 ) {
+			$scheme = wp_parse_url( $homes[0], PHP_URL_SCHEME );
+			foreach ( (array) apply_filters( 'wpml_setting', array(), 'language_domains' ) as $domain ) {
+				$homes[] = $scheme . '://' . preg_replace( '#^https?://#i', '', trailingslashit( (string) $domain ) );
+			}
+		}
+		$sites = array();
+		foreach ( $homes as $home ) {
+			$host = $this->bare_host( wp_parse_url( $home, PHP_URL_HOST ) );
+			// With the languages in folders, the first one is the home page of the whole site.
+			if ( $host !== '' && !isset( $sites[ $host ] ) ) { $sites[ $host ] = $home; }
+		}
+		return $sites;
+	}
+
+	function bare_host( $host ) {
+		return preg_replace( '/^www\./', '', strtolower( (string) $host ) );
 	}
 
 	/**
@@ -3875,6 +3941,10 @@ class Meow_MWSEO_Core
 		}
 
 		return $this->matomoanalytics_module->get_data( $args );
+	}
+
+	function get_matomo_analytics_sources( $before, $start_date, $end_date, $pattern ) {
+		return isset( $this->matomoanalytics_module ) ? $this->matomoanalytics_module->get_sources( $before, $start_date, $end_date, $pattern ) : null;
 	}
 
 	function get_matomo_analytics_summary( $start_date = null, $end_date = null ) {
